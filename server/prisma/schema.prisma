@@ -1,0 +1,197 @@
+// 水之子 · 精简 11 张表（SQLite；扩展 JSON 字段统一 String 存取）
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  role         String   @default("student")
+  homeCampusId String   @default("jiangning")
+  dormBuilding String   @default("")
+  studentNo    String   @unique
+  college      String   @default("")
+  avatarSkin   Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  pointLogs PointLog[]
+}
+
+model Canteen {
+  id         String   @id @default(cuid())
+  campusId   String
+  name       String
+  subtitle   String   @default("")
+  crowding   String   @default("free")
+  aiSeats    Int      @default(0)
+  totalSeats Int      @default(0)
+  hotDish    String   @default("")
+  image      String   @default("")
+  updatedAt  DateTime @updatedAt
+
+  dishes DailyDish[]
+
+  @@index([campusId])
+}
+
+model DailyDish {
+  id          String    @id @default(cuid())
+  canteenId   String
+  campusId    String
+  name        String
+  category    String    @default("meat")
+  price       Float     @default(0)
+  status      String    @default("enough")
+  image       String    @default("")
+  publishedBy String    @default("")
+  subscribers String    @default("[]")
+  heat        Int       @default(60)
+  boostUntil  DateTime?
+  pushedAt    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  canteen Canteen @relation(fields: [canteenId], references: [id], onDelete: Cascade)
+
+  @@index([campusId])
+  @@index([canteenId])
+}
+
+model PointLog {
+  id        String   @id @default(cuid())
+  userId    String
+  amount    Int
+  reason    String
+  kind      String
+  refId     String?
+  campusId  String?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model CommunityPost {
+  id         String   @id @default(cuid())
+  kind       String
+  scope      String   @default("campus")
+  campusId   String
+  title      String
+  content    String
+  images     String   @default("[]")
+  authorId   String   @default("")
+  authorName String
+  tags       String   @default("[]")
+  likes      Int      @default(0)
+  comments   String   @default("[]")
+  createdAt  DateTime @default(now())
+
+  @@index([kind])
+  @@index([campusId])
+}
+
+model Club {
+  id         String   @id @default(cuid())
+  name       String
+  campusId   String
+  intro      String   @default("")
+  tags       String   @default("[]")
+  badge      String   @default("活力新锐")
+  honorStars String   @default("[]")
+  members    Int      @default(0)
+  votes      Int      @default(0)
+  activity   String   @default("{}")
+  createdAt  DateTime @default(now())
+}
+
+model MarketItem {
+  id            String   @id @default(cuid())
+  kind          String   @default("secondhand")
+  campusId      String
+  title         String
+  price         Float
+  originalPrice Float?
+  image         String   @default("")
+  description   String   @default("")
+  sellerId      String   @default("")
+  sellerName    String   @default("")
+  building      String   @default("")
+  tags          String   @default("[]")
+  status        String   @default("on")
+  createdAt     DateTime @default(now())
+
+  @@index([campusId, kind])
+}
+
+model ErrandOrder {
+  id            String   @id @default(cuid())
+  campusId      String
+  title         String
+  detail        String   @default("")
+  from          String
+  to            String
+  reward        Float    @default(0)
+  deadlineText  String   @default("")
+  publisherId   String   @default("")
+  publisherName String
+  status        String   @default("open")
+  takerName     String?
+  createdAt     DateTime @default(now())
+
+  @@index([campusId])
+}
+
+model ProposalAndRepair {
+  id         String   @id @default(cuid())
+  kind       String   @default("proposal")
+  campusId   String
+  title      String
+  content    String
+  location   String   @default("")
+  images     String   @default("[]")
+  status     String   @default("submitted")
+  supports   Int      @default(1)
+  supporters String   @default("[]")
+  deptReply  String   @default("")
+  timeline   String   @default("[]")
+  authorName String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@index([campusId])
+}
+
+model Course {
+  id           String   @id @default(cuid())
+  name         String
+  code         String
+  teacher      String
+  college      String   @default("")
+  credits      Int      @default(3)
+  campusIds    String   @default("[]")
+  claimed      Boolean  @default(false)
+  assessment   String   @default("{}")
+  styleTags    String   @default("[]")
+  fitTags      String   @default("[]")
+  aiGuide      String   @default("")
+  privateAdvice String  @default("[]")
+  heat         Int      @default(60)
+  slotText     String   @default("")
+  createdAt    DateTime @default(now())
+}
+
+model CampusRecord {
+  id        String   @id @default(cuid())
+  kind      String
+  campusId  String?
+  userId    String?
+  payload   String   @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([kind])
+}

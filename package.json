@@ -1,0 +1,18 @@
+{
+  "name": "shuizhizi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "水之子 ShuiZhiZi · 河海大学 AI 驱动五方共赢智慧校园全栈应用",
+  "scripts": {
+    "install:all": "npm --prefix client install && npm --prefix server install",
+    "dev": "concurrently -n client,server -c cyan,magenta \"npm --prefix client run dev\" \"npm --prefix server run dev\"",
+    "dev:client": "npm --prefix client run dev",
+    "dev:server": "npm --prefix server run dev",
+    "build": "npm --prefix client install && npm --prefix client run build",
+    "db:reset": "npm --prefix server run db:reset",
+    "start": "npm --prefix server run start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

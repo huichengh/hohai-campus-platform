@@ -1,0 +1,178 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --brand: #004b97;
+  --brand-2: #00a6d6;
+  --bg: #f3f8fc;
+  --ok: #10b981;
+  --warn: #f59e0b;
+  --danger: #f43f5e;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #e8f1f9;
+  color: #0b1b2b;
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overscroll-behavior-y: none;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  font-family: inherit;
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl bg-white shadow-soft border border-white/70;
+  }
+  .card-flat {
+    @apply rounded-2xl bg-white border border-hohai-100/80;
+  }
+  .hohai-gradient {
+    background-image: linear-gradient(135deg, #004b97 0%, #00a6d6 100%);
+  }
+  .hohai-text-gradient {
+    background-image: linear-gradient(135deg, #004b97 0%, #00a6d6 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium;
+  }
+  .press {
+    @apply active:scale-[0.97] transition-transform duration-150;
+  }
+  .hide-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .hide-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .section-title {
+    @apply text-[15px] font-bold text-ink-900 tracking-tight;
+  }
+  .glass {
+    background: rgba(255, 255, 255, 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+}
+
+/* 1915 校训流光防伪条 */
+.motto-strip {
+  background-image: linear-gradient(
+    100deg,
+    #062f5c 0%,
+    #004b97 22%,
+    #00a6d6 38%,
+    #d8c07a 50%,
+    #00a6d6 62%,
+    #004b97 78%,
+    #062f5c 100%
+  );
+  background-size: 220% 100%;
+  animation: motto-flow 6s linear infinite;
+  color: #f8fbff;
+  letter-spacing: 0.06em;
+}
+
+@keyframes motto-flow {
+  0% {
+    background-position: 0% 0;
+  }
+  100% {
+    background-position: 220% 0;
+  }
+}
+
+/* Leaflet 容器与控件统一河海风 */
+.leaflet-container {
+  font-family: inherit;
+  background: #dcebf7;
+  outline: none;
+}
+.leaflet-control-attribution {
+  font-size: 8px !important;
+  opacity: 0.55;
+}
+.leaflet-control-zoom a {
+  color: #004b97 !important;
+  border-radius: 10px !important;
+}
+.leaflet-popup-content-wrapper {
+  border-radius: 14px !important;
+  box-shadow: 0 12px 30px -16px rgba(0, 75, 151, 0.5) !important;
+}
+.leaflet-popup-content {
+  margin: 10px 12px !important;
+  font-size: 12px !important;
+  line-height: 1.5 !important;
+}
+.leaflet-popup-tip {
+  box-shadow: none !important;
+}
+
+/* 海宝 Live2D 风格眼睛 */
+@keyframes hb-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.08);
+  }
+}
+.hb-eye {
+  animation: hb-blink 5.2s ease-in-out infinite;
+  transform-origin: center;
+  transform-box: fill-box;
+}
+.hb-eye-delay {
+  animation-delay: 0.12s;
+}
+
+/* 数字滚动等宽 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 复用文本截断 */
+.line-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.line-3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+input:focus,
+textarea:focus {
+  outline: none;
+}
