@@ -18,6 +18,7 @@ import {
   Dices,
 } from 'lucide-react';
 import { TopBar } from '../components/TopBar';
+import { DailyBriefPill } from '../components/DailyBrief';
 import { AppIcon } from '../components/AppIcon';
 import { SafeImage } from '../components/SafeImage';
 import { Segmented, Tag } from '../components/ui';
@@ -84,7 +85,11 @@ export function Home() {
     <div className="relative pb-5">
       <TopBar />
 
-      <div className="relative z-10 -mt-1 px-3">
+      <div className="relative z-10 px-3 pt-1.5">
+        <DailyBriefPill />
+      </div>
+
+      <div className="relative z-10 mt-1 px-3">
         <div className="rounded-3xl bg-white px-1.5 py-3 shadow-card">
           <div className="grid grid-cols-4 gap-y-3.5">
             {HOME_GRID.map((item) => (

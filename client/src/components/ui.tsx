@@ -1,19 +1,24 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { X, ChevronRight, ChevronLeft } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import { cn } from '../shared/utils';
+import { useScrollHeaderVisible } from '../hooks/useScrollHeaderVisible';
 
 export function Card({
   children,
   className,
+  style,
   onClick,
 }: {
   children: ReactNode;
   className?: string;
+  style?: CSSProperties;
   onClick?: () => void;
 }) {
   return (
     <div
       className={cn('rounded-2xl border border-white/80 bg-white shadow-soft', onClick && 'cursor-pointer press', className)}
+      style={style}
       onClick={onClick}
     >
       {children}
@@ -201,6 +206,9 @@ export function Sheet({
     <div className="fixed inset-0 z-[1100] flex items-end justify-center">
       <div className="absolute inset-0 animate-fadeIn bg-ink-900/45 backdrop-blur-[2px]" onClick={onClose} />
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
         className="relative z-10 flex w-full max-w-[420px] animate-slideUp flex-col overflow-hidden rounded-t-3xl bg-white"
         style={{ maxHeight }}
       >
@@ -232,7 +240,11 @@ export function Modal({
   return (
     <div className="fixed inset-0 z-[1150] flex items-center justify-center px-6">
       <div className="absolute inset-0 animate-fadeIn bg-ink-900/50 backdrop-blur-[2px]" onClick={onClose} />
-      <div className={cn('relative z-10 w-full max-w-[340px] animate-popIn overflow-hidden rounded-3xl bg-white', className)}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className={cn('relative z-10 w-full max-w-[340px] animate-popIn overflow-hidden rounded-3xl bg-white', className)}
+      >
         {children}
       </div>
     </div>
@@ -252,8 +264,19 @@ export function BackHeader({
   right?: ReactNode;
   transparent?: boolean;
 }) {
+  const { pathname } = useLocation();
+  const { ref, visible } = useScrollHeaderVisible<HTMLDivElement>(pathname !== '/campus-map');
+
   return (
-    <div className={cn('sticky top-0 z-30 flex items-center gap-2 px-3 py-2.5', transparent ? 'bg-transparent' : 'glass border-b border-white/60')}>
+    <div
+      ref={ref}
+      className={cn(
+        'sticky top-0 z-30 flex items-center gap-2 px-3 py-2.5 transition-transform duration-200 ease-out',
+        visible ? 'translate-y-0' : '-translate-y-full pointer-events-none',
+        transparent ? 'bg-transparent' : 'glass border-b border-white/60',
+      )}
+      style={{ paddingTop: 'calc(var(--app-safe-top) + 8px)' }}
+    >
       <button onClick={onBack} className="flex h-8 w-8 items-center justify-center rounded-full bg-white/80 text-ink-700 shadow-sm active:scale-95">
         <ChevronLeft size={18} />
       </button>

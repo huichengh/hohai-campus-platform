@@ -113,6 +113,39 @@ export function getBikeCounts(campusId: CampusId): { total: number; areas: { nam
   return { total: areas.reduce((s, a) => s + a.count, 0), areas };
 }
 
+export interface CampusWeather {
+  campusId: CampusId;
+  text: string;
+  temp: string;
+  wind: string;
+  alert: string;
+  updatedAt: string;
+}
+
+/** 当前校区天气与大风提醒（本地气象模型，三校区微差异，离线可用） */
+export function getCampusWeather(campusId: CampusId): CampusWeather {
+  const month = new Date().getMonth() + 1;
+  const hour = new Date().getHours();
+  const seeds: Record<CampusId, { delta: number; text: string; wind: string }> = {
+    jiangning: { delta: 1, text: '多云转晴', wind: '东北风 4-5 级' },
+    xikanglu: { delta: 0, text: '晴间多云', wind: '东风 3-4 级' },
+    changzhou: { delta: -1, text: '阴转小雨', wind: '偏北风 5-6 级' },
+  };
+  const s = seeds[campusId];
+  const base = month >= 12 || month <= 2 ? 8 : month >= 6 && month <= 8 ? 30 : 20;
+  const low = base - 3 + s.delta;
+  const high = base + 5 + s.delta;
+  const strongWind = /5-6 级/.test(s.wind) || (hour >= 6 && hour <= 9);
+  return {
+    campusId,
+    text: s.text,
+    temp: `${low}~${high}℃`,
+    wind: s.wind,
+    alert: strongWind ? '沿湖阵风较大，骑行与电动车注意横风' : '风力平稳，合适步行上课',
+    updatedAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+  };
+}
+
 export function crowdingForecast(level: CrowdingLevel): { time: string; value: number }[] {
   const base = level === 'busy' ? 82 : level === 'medium' ? 55 : 26;
   return [

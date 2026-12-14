@@ -22,8 +22,12 @@ export function Shell() {
           'lg:shadow-[0_50px_100px_-45px_rgba(11,27,43,0.65)]',
         )}
       >
-        <div className="pointer-events-none absolute left-1/2 top-2 z-[1050] hidden h-[18px] w-[86px] -translate-x-1/2 rounded-full bg-[#0B1B2B] lg:block" />
-        <div key={location.pathname + location.search} className="flex-1 overflow-y-auto overscroll-y-contain hide-scrollbar">
+        <div className="pointer-events-none absolute left-1/2 top-2.5 z-[1200] hidden h-[18px] w-[86px] -translate-x-1/2 rounded-full bg-[#0B1B2B] lg:block" />
+        <div
+          key={location.pathname + location.search}
+          data-scroll-container
+          className="flex-1 overflow-y-auto overscroll-y-contain pb-28 hide-scrollbar"
+        >
           <Outlet />
         </div>
         <BottomNav />

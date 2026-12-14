@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ErrorRequestHandler } from 'express';
 import { PrismaClient } from '@prisma/client';
-import { chatWithAI, queueSize } from './lib/ai';
+import { queueSize } from './services/aiService';
 import { log, logDir, requestLogger } from './lib/logger';
 import { createIotRouter } from './routes/iot';
+import { createAiRouter } from './routes/ai';
 import { CAMPUS_META } from './shared/campusGeoConfig';
 
-const APP_VERSION = '1.4.0';
-const APP_BUILD = '2026.12.13';
+const APP_VERSION = '1.6.7';
+const APP_BUILD = '2026.12.14';
 const PORT = Number(process.env.PORT || 8787);
 const prisma = new PrismaClient();
 const startedAt = Date.now();
@@ -21,6 +22,7 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(requestLogger());
 app.use('/api/iot', createIotRouter(prisma));
+app.use('/api/ai', createAiRouter());
 
 const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
 const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
@@ -53,9 +55,58 @@ app.get('/api/version', (_req, res) => {
     version: APP_VERSION,
     build: APP_BUILD,
     channel: 'stable',
-    schema: 'db-v6',
+    schema: 'db-v10',
     engine: 'Express · Prisma 6 · SQLite · 智谱 BigModel',
     history: [
+      {
+        version: '1.6.7',
+        date: '2026-12-14',
+        highlights: [
+          '河海专属徽章与透底浪花水印上线，favicon / apple-touch-icon 与首屏加载动效同步',
+        ],
+      },
+      {
+        version: '1.6.6',
+        date: '2026-12-14',
+        highlights: [
+          '二级页顶栏下滚隐藏、上滚显示的滚动方向交互',
+          '兼容手机壳滚动容器与真机视口，首页与地图顶栏常驻',
+        ],
+      },
+      {
+        version: '1.6.5',
+        date: '2026-12-14',
+        highlights: [
+          '沉浸式大海蓝顶栏铺满灵动岛区域，消除顶部白色留白条',
+          '统一 --app-safe-top 安全距离，搜索占位文案精简防截断',
+        ],
+      },
+      {
+        version: '1.6.4',
+        date: '2026-12-14',
+        highlights: [
+          '首页顶栏两行重排，恢复居中「水之子」品牌标识',
+          '移动端刘海 / 灵动岛安全区与 PC 手机壳顶部占位适配',
+        ],
+      },
+      {
+        version: '1.6.3',
+        date: '2026-12-14',
+        highlights: [
+          '版本号统一至 v1.6.3，「我的」页底部精简为「水之子 v1.6.3」',
+          '本地缓存版本键统一为 db-v10，前后端双轨数据结构保持不变',
+        ],
+      },
+      {
+        version: '1.6.0',
+        date: '2026-12-14',
+        highlights: [
+          '智谱国内免费云端 AI 接入：1 并发串行队列、超时重试、备用模型与输出清洗，免费额度零 429',
+          '学业成长四频道：三赢课程百科 / 考研校招 / 资料共享 / 课表旁听，教师工作台可真实查收私密建议',
+          '我的 C 位内嵌统一认证与三端自适应：学生宿舍、后勤工作台、教师反馈信箱一键直达',
+          '河海福利商城三专区：杂志社联名文创、大牌学生特权、免费打印券 / 置顶卡 / 4 套海宝 Live2D 皮肤',
+        ],
+      },
       {
         version: '1.4.0',
         date: '2026-12-13',
@@ -153,25 +204,6 @@ app.get('/api/records', async (req, res) => {
       take: 100,
     }),
   });
-});
-
-app.post('/api/ai/chat', async (req, res) => {  const prompt = str((req.body as { prompt?: unknown })?.prompt);
-  const system = str((req.body as { system?: unknown })?.system) || undefined;
-  if (!prompt.trim()) {
-    res.status(400).json({ ok: false, error: 'prompt 不能为空' });
-    return;
-  }
-  if (!process.env.AI_API_KEY) {
-    res.status(503).json({ ok: false, error: 'AI_API_KEY 未配置，请前端使用本地引擎', fallback: 'local' });
-    return;
-  }
-  try {
-    const result = await chatWithAI(prompt, system);
-    res.json({ ok: true, text: result.text, model: result.model, fallback: result.fallback, attempts: result.attempts });
-  } catch (err) {
-    log('error', 'ai', 'AI 调用最终失败', String(err));
-    res.status(502).json({ ok: false, error: 'AI 服务暂不可用，请回退本地引擎' });
-  }
 });
 
 app.post('/api/client-logs', (req, res) => {

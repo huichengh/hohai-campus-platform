@@ -145,10 +145,14 @@ export const CAMPUS_TABS: { id: CampusId; label: string; short: string }[] = [
 
 export const HAIBAO_SKINS = [
   { id: 0, name: '浪花白', body: '#FFFFFF', accent: '#004B97', beak: '#F59E0B' },
-  { id: 1, name: '河海蓝', body: '#DCEEFB', accent: '#004B97', beak: '#F59E0B' },
-  { id: 2, name: '校庆金', body: '#FFF7E3', accent: '#C8A24A', beak: '#D97706' },
-  { id: 3, name: '长荡青', body: '#E4F7F1', accent: '#0E9F6E', beak: '#F59E0B' },
+  { id: 1, name: '1915纪念蓝披风', body: '#DCEEFB', accent: '#004B97', beak: '#F59E0B' },
+  { id: 2, name: '河海足球战袍', body: '#E8F1FB', accent: '#0A6CA8', beak: '#F59E0B' },
+  { id: 3, name: '江宁防风衣', body: '#EEF6EC', accent: '#0E9F6E', beak: '#D97706' },
+  { id: 4, name: '毕业季学士服', body: '#F4F0FF', accent: '#5B21B6', beak: '#C8A24A' },
 ];
+
+/** 河海行业筛选（考研校招频道） */
+export const CAREER_INDUSTRIES = ['水利央国企', '电网能源', '基建交通', '互联网AI', '选调'] as const;
 
 export const DEPT_OPTIONS = ['后勤保障处', '图书馆', '教务处', '信息化建设管理处', '体育部', '校团委'];
 

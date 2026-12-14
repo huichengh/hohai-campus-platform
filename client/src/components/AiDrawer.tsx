@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Bot, Send, Sparkles, User } from 'lucide-react';
 import { useApp } from '../store/AppProvider';
 import { AI_SUGGESTIONS, askAI } from '../services/aiClient';
+import { DailyBriefStrip } from './DailyBrief';
 import { cn } from '../shared/utils';
 import { logger } from '../services/logger';
 
@@ -71,6 +72,7 @@ export function AiDrawer() {
         </div>
 
         <div ref={bodyRef} className="flex-1 space-y-3 overflow-y-auto bg-hohai-50/50 px-3 py-3">
+          <DailyBriefStrip />
           {messages.map((m) => (
             <div key={m.id} className={cn('flex gap-2', m.role === 'user' ? 'flex-row-reverse' : 'flex-row')}>
               <div

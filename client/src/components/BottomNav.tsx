@@ -26,13 +26,13 @@ export function BottomNav() {
                 <>
                   <span
                     className={cn(
-                      'absolute -top-5 flex h-[52px] w-[52px] items-center justify-center rounded-full text-white',
+                      'absolute -top-4 flex h-[52px] w-[52px] items-center justify-center rounded-full text-white',
                       'bg-gradient-to-br from-[#00A6D6] via-[#0B6FB5] to-[#004B97]',
                       'shadow-[0_10px_22px_-8px_rgba(0,75,151,0.85)] ring-4 ring-white transition-transform',
                       isActive ? 'scale-105' : 'active:scale-95',
                     )}
                   >
-                    <tab.icon size={23} strokeWidth={2.2} />
+                    <tab.icon size={22} strokeWidth={2.2} />
                   </span>
                   <span
                     className={cn(

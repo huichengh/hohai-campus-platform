@@ -22,17 +22,22 @@ function setMode(next: ConnectionMode) {
   logger.info('api', `后端连接状态：${next}`);
 }
 
-/** 800ms 超时探测 /api/health，不阻塞首屏 */
+/** 800ms 超时探测 /api/health，不阻塞首屏；静态托管返回 index.html 时判定为离线 */
 export async function probeHealth(timeout = 800): Promise<ConnectionMode> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     const res = await fetch('/api/health', { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      setMode('online');
-      return 'online';
+    const type = res.headers.get('content-type') ?? '';
+    if (res.ok && type.includes('application/json')) {
+      const data = (await res.json()) as { ok?: boolean };
+      clearTimeout(timer);
+      if (data?.ok) {
+        setMode('online');
+        return 'online';
+      }
     }
+    clearTimeout(timer);
     setMode('offline');
     return 'offline';
   } catch {

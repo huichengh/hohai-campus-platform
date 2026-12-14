@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronRight, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { useApp } from '../store/AppProvider';
 import { HohaiPattern } from './HohaiPattern';
 import { ROLE_META } from '../shared/constants';
@@ -50,6 +51,7 @@ function buildMatrix(seed: number): boolean[][] {
 }
 
 export function PassCodeModal() {
+  const navigate = useNavigate();
   const { passcodeOpen, setPasscodeOpen, user, role, campusId, level, toast } = useApp();
   const [now, setNow] = useState(Date.now());
 
@@ -78,6 +80,11 @@ export function PassCodeModal() {
         <div className="overflow-hidden rounded-[26px] bg-gradient-to-b from-[#01305e] via-[#004B97] to-[#00A6D6] p-[1px] shadow-float">
           <div className="relative overflow-hidden rounded-[25px] bg-gradient-to-b from-[#023a6f] to-[#00589f] px-4 pb-0 pt-4">
             <HohaiPattern color="#FFFFFF" opacity={0.09} size={54} />
+            <img
+              src="./brand-watermark-blue.png"
+              alt=""
+              className="pointer-events-none absolute -bottom-6 -right-8 z-0 w-40 select-none opacity-10"
+            />
             <button
               onClick={() => setPasscodeOpen(false)}
               className="absolute right-3 top-3 z-10 rounded-full bg-white/15 p-1.5 text-white active:scale-95"
@@ -169,6 +176,17 @@ export function PassCodeModal() {
         >
           <RefreshCw size={12} />
           手动刷新动态码
+        </button>
+
+        <button
+          onClick={() => {
+            setPasscodeOpen(false);
+            navigate('/aolan?gate=1');
+          }}
+          className="mx-auto mt-2 flex items-center gap-1 text-[10px] font-medium text-white/80 active:opacity-70"
+        >
+          亲友 / 车辆入校报备
+          <ChevronRight size={11} />
         </button>
       </div>
     </div>

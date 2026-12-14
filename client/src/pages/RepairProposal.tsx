@@ -187,8 +187,13 @@ export function RepairProposal() {
               doneList.map((p) => (
                 <div
                   key={p.id}
-                  className="w-[216px] shrink-0 rounded-2xl border border-white/80 bg-gradient-to-br from-[#FFF9EC] to-white p-2.5 shadow-soft"
+                  className="relative w-[216px] shrink-0 overflow-hidden rounded-2xl border border-white/80 bg-gradient-to-br from-[#FFF9EC] to-white p-2.5 shadow-soft"
                 >
+                  <img
+                    src="./brand-watermark-blue.png"
+                    alt=""
+                    className="pointer-events-none absolute -bottom-4 -right-4 w-24 select-none opacity-10"
+                  />
                   <div className="flex items-center gap-1">
                     <Tag color="#92600A" bg="#FFF3D6">
                       {p.kind === 'repair' ? '报修落地' : '金点子落地'}

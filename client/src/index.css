@@ -9,6 +9,14 @@
   --ok: #10b981;
   --warn: #f59e0b;
   --danger: #f43f5e;
+  /* 顶部安全距离：真机跟随灵动岛/刘海，PC 手机壳为悬浮灵动岛预留 */
+  --app-safe-top: max(12px, env(safe-area-inset-top));
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --app-safe-top: 38px;
+  }
 }
 
 html,
@@ -62,6 +70,13 @@ button {
     scrollbar-width: none;
   }
   .hide-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
   .section-title {

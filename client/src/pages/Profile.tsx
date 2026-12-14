@@ -7,12 +7,17 @@ import {
   ChefHat,
   ChevronDown,
   KeyRound,
+  LogOut,
+  QrCode,
   RefreshCw,
   ScrollText,
   ShieldCheck,
   Sparkles,
   Ticket,
+  UserCheck,
   Waves,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import {
   BackHeader,
@@ -27,28 +32,36 @@ import {
 import { HohaiPattern } from '../components/HohaiPattern';
 import { Live2DHaiBao } from '../components/Live2DHaiBao';
 import { useApp } from '../store/AppProvider';
-import { HAIBAO_SKINS, LOGIN_ROLES, ROLE_META } from '../shared/constants';
-import { CAMPUS_NAME, CAMPUS_SHORT, cn } from '../shared/utils';
+import { DORM_NOTICE_META, HAIBAO_SKINS, LOGIN_ROLES, ROLE_META } from '../shared/constants';
+import { CAMPUS_NAME, CAMPUS_SHORT, cn, formatRelative } from '../shared/utils';
 import {
   getDorm,
   listAchievements,
+  listDormNotices,
   listRedemptions,
   listSkins,
   listSubscriptions,
   resetAllData,
   setHaiBaoSkin,
   staffStats,
+  teacherStats,
 } from '../services/dataService';
-import { APP_BUILD, APP_NAME, APP_SLOGAN, APP_VERSION, VERSION_HISTORY } from '../shared/version';
+import { askAI, getTempKey, setTempKey } from '../services/aiClient';
+import { APP_BUILD, APP_NAME, APP_VERSION, VERSION_HISTORY } from '../shared/version';
 import type { RoleId } from '../shared/types';
 
 export function Profile() {
   const navigate = useNavigate();
-  const { user, role, campusId, level, points, rev, bump, switchRole, toast } = useApp();
+  const { user, role, campusId, level, points, rev, bump, switchRole, toast, connection, setPasscodeOpen } = useApp();
+  const [authOpen, setAuthOpen] = useState(false);
   const [studentNo, setStudentNo] = useState('');
   const [password, setPassword] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
+  const [engineOpen, setEngineOpen] = useState(false);
+  const [keyDraft, setKeyDraft] = useState(getTempKey());
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState('');
 
   const redemptions = useMemo(() => listRedemptions(), [rev]);
   const subscriptions = useMemo(() => listSubscriptions(), [rev]);
@@ -57,11 +70,13 @@ export function Profile() {
   const unlockedCount = achievements.filter((a) => a.unlocked).length;
   const dorm = useMemo(() => getDorm(), [rev]);
   const staff = useMemo(() => staffStats(campusId), [rev, campusId]);
-  const quickSub = (r: RoleId) => {
-    if (r === 'student') return `${CAMPUS_SHORT[user.homeCampusId]}${user.dormBuilding}${dorm.room}`;
-    if (r === 'staff') return '食堂/宿管/物业';
-    return '水文院';
-  };
+  const teacher = useMemo(() => teacherStats(), [rev]);
+  const dormNotice = useMemo(
+    () => listDormNotices(dorm.campusId, dorm.building)[0],
+    [rev, dorm.campusId, dorm.building],
+  );
+
+  const needAuth = role === 'guest' || authOpen;
 
   const login = () => {
     if (!studentNo.trim() || !password.trim()) {
@@ -69,9 +84,16 @@ export function Profile() {
       return;
     }
     switchRole('student');
+    setAuthOpen(false);
     toast(`${studentNo.trim()} 统一认证成功，欢迎回来`, 'success');
     setStudentNo('');
     setPassword('');
+  };
+
+  const quickLogin = (r: RoleId) => {
+    switchRole(r);
+    setAuthOpen(false);
+    toast(`已以${ROLE_META[r].label} · ${ROLE_META[r].persona} 身份进入`, 'success');
   };
 
   const doReset = () => {
@@ -81,21 +103,49 @@ export function Profile() {
     window.setTimeout(() => window.location.reload(), 500);
   };
 
+  const saveKey = () => {
+    setTempKey(keyDraft.trim());
+    toast(keyDraft.trim() ? '智谱 Key 已保存到当前浏览器会话' : '已清除临时 Key，将使用本地引擎', 'success');
+  };
+
+  const testEngine = async () => {
+    setTesting(true);
+    setTestResult('');
+    try {
+      const res = await askAI('用一句话介绍河海大学三校区的智慧校园服务');
+      const label =
+        res.source === 'cloud-direct' ? '云端直连' : res.source === 'cloud-server' ? '后端云端' : '本地引擎';
+      setTestResult(`${label} · ${res.text.slice(0, 48)}…`);
+    } catch {
+      setTestResult('本地引擎可用，AI 会自动降级，无需担心');
+    } finally {
+      setTesting(false);
+    }
+  };
+
   return (
     <div className="pb-6">
-      <BackHeader title="我的" subtitle="身份 · 资产 · 成就 · 福利券包" onBack={() => navigate(-1)} />
+      <BackHeader title="我的" subtitle="身份 · 资产 · 福利 · AI 引擎" onBack={() => navigate(-1)} />
 
       <div className="px-3 pt-2">
-        {role === 'guest' ? (
+        {needAuth ? (
           <Card className="relative overflow-hidden p-3.5">
-            <HohaiPattern opacity={0.06} />
+            <HohaiPattern opacity={0.07} />
             <div className="relative">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-ink-900">
-                <ShieldCheck size={15} className="text-hohai-600" />
-                河海统一认证 · 内嵌登录
+              <img
+                src="./brand-emblem.jpg"
+                alt="河海大学"
+                className="mx-auto mb-2 h-14 w-14 rounded-full bg-white object-cover shadow-sm ring-2 ring-hohai-100"
+              />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-ink-900">
+                  <ShieldCheck size={15} className="text-hohai-600" />
+                  河海统一身份认证
+                </div>
+                <span className="rounded-full bg-hohai-50 px-2 py-[2px] text-[8.5px] text-hohai-600">内嵌登录</span>
               </div>
               <p className="mt-1 text-[9.5px] leading-relaxed text-ink-400">
-                登录后可提交建言、联名附议、兑换福利与点亮三校区印章。账号信息仅用于校内身份校验。
+                登录后可提交建言、兑换福利、核对成绩与使用后勤工作台。账号信息仅用于校内身份校验。
               </p>
               <div className="mt-2.5 space-y-2">
                 <input
@@ -116,15 +166,54 @@ export function Profile() {
               <PrimaryButton className="mt-2.5 w-full" onClick={login} icon={<KeyRound size={14} />}>
                 统一认证登录
               </PrimaryButton>
-              <div className="mt-1.5 text-[8.5px] text-ink-300">
-                账号 2024010101 · 也可直接选择下方身份快速进入
+              <div className="mt-1.5 text-[8.5px] text-ink-300">演示学号 2024010101 · 也可使用下方官方身份一键直登</div>
+
+              <div className="mt-3 flex items-center gap-2">
+                <span className="h-px flex-1 bg-hohai-100" />
+                <span className="text-[8.5px] text-ink-300">官方演示身份 · 单行一键直登</span>
+                <span className="h-px flex-1 bg-hohai-100" />
               </div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5">
+                {LOGIN_ROLES.map((r) => {
+                  const meta = ROLE_META[r];
+                  return (
+                    <button
+                      key={r}
+                      onClick={() => quickLogin(r)}
+                      className="flex flex-col items-center gap-1 rounded-xl border border-hohai-100 bg-white/90 px-1 py-2 shadow-soft active:scale-95"
+                    >
+                      <span className="text-[14px] leading-none">{meta.emoji}</span>
+                      <span className="text-[9.5px] font-bold leading-none text-ink-800">{meta.label}</span>
+                      <span className="w-full truncate text-center text-[7.5px] leading-none text-ink-400">
+                        {meta.persona}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                onClick={() => {
+                  switchRole('guest');
+                  setAuthOpen(false);
+                  toast('已进入游客浏览态，登录后可解锁全部功能', 'info');
+                }}
+                className="mt-2 w-full text-center text-[9px] text-ink-300 active:opacity-70"
+              >
+                游客先逛逛 →
+              </button>
             </div>
           </Card>
         ) : (
-          <Card className="relative overflow-hidden border-0 bg-hohai-700 p-3.5 text-white shadow-float">
-            <HohaiPattern color="#FFFFFF" opacity={0.12} />
-            <div className="relative">
+          <Card
+            className="relative overflow-hidden rounded-2xl border-0 p-3.5 text-white shadow-md"
+            style={{ background: 'linear-gradient(135deg, #004B97 0%, #00A6D6 100%)' }}
+          >
+            <img
+              src="./brand-watermark-white.png"
+              alt=""
+              className="pointer-events-none absolute -bottom-8 -right-10 z-0 w-48 select-none opacity-15"
+            />
+            <div className="relative z-10">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-1 text-[9.5px] text-white/70">
@@ -134,7 +223,7 @@ export function Profile() {
                   <div className="mt-1 truncate text-[19px] font-black leading-tight">{user.name}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-1">
                     <span className="rounded-full bg-white/20 px-2 py-[2px] text-[9px] font-semibold">
-                      {ROLE_META[user.role].label}
+                      {ROLE_META[user.role].emoji} {ROLE_META[user.role].label}
                     </span>
                     <span className="text-[9.5px] text-white/80">{user.college}</span>
                   </div>
@@ -149,7 +238,7 @@ export function Profile() {
 
               <div className="mt-3 rounded-xl bg-white/12 px-2.5 py-2">
                 <div className="flex items-center justify-between text-[9.5px]">
-                  <span className="font-semibold text-white/90">段位 · {level.current.name}</span>
+                  <span className="font-semibold text-white/90">水之子成长 · {level.current.name}</span>
                   <span className="tnum text-white/70">
                     {level.next ? `距「${level.next.name}」还差 ${Math.max(0, level.next.min - points)} 分` : '已达最高段位'}
                   </span>
@@ -162,55 +251,80 @@ export function Profile() {
                   <span className="tnum text-[16px] font-black leading-none">{points}</span>
                 </div>
               </div>
+
+              <div className="mt-2.5 flex gap-2">
+                <button
+                  onClick={() => setAuthOpen(true)}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-white/18 py-1.5 text-[10px] font-semibold text-white active:scale-[0.98]"
+                >
+                  <UserCheck size={12} />
+                  切换账号
+                </button>
+                <button
+                  onClick={() => {
+                    switchRole('guest');
+                    toast('已退出统一认证，进入游客浏览态', 'info');
+                  }}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-white/12 py-1.5 text-[10px] font-semibold text-white/85 active:scale-[0.98]"
+                >
+                  <LogOut size={12} />
+                  退出登录
+                </button>
+              </div>
             </div>
           </Card>
         )}
 
-        {/* 三端身份切换 · 单行一键直登 */}
-        <SectionHeader
-          className="mt-4"
-          title="三端身份切换"
-          subtitle="极简三端 · 单行一键直登"
-          icon={<Sparkles size={13} className="text-[#C8A24A]" />}
-        />
-        <div className="grid grid-cols-3 gap-2">
-          {LOGIN_ROLES.map((r) => {
-            const meta = ROLE_META[r];
-            const active = role === r;
-            return (
+        {/* 三端自适应中间卡 */}
+        {role === 'student' && (
+          <Card className="mt-2 p-3">
+            <div className="flex items-start justify-between gap-2" onClick={() => navigate('/dorm-life')}>
+              <div className="min-w-0">
+                <div className="text-[9px] text-ink-400">我的宿舍</div>
+                <div className="mt-0.5 truncate text-[12.5px] font-bold text-ink-900">
+                  {CAMPUS_SHORT[user.homeCampusId]} {user.dormBuilding} {dorm.room}
+                </div>
+              </div>
+              <span className="shrink-0 rounded-lg bg-hohai-50 px-2 py-1 text-[9px] font-semibold text-hohai-700">
+                水电 {dorm.electricity}kWh
+              </span>
+            </div>
+            {dormNotice ? (
               <button
-                key={r}
-                onClick={() => {
-                  switchRole(r);
-                  toast(`已切换为${meta.label} · ${meta.persona}`, 'success');
-                }}
-                className={cn(
-                  'flex flex-col items-center gap-1 rounded-2xl border bg-white px-1.5 py-2.5 shadow-soft transition active:scale-95',
-                  active ? 'border-hohai-500 ring-1 ring-hohai-200' : 'border-white/80',
-                )}
+                onClick={() => navigate('/dorm-life')}
+                className="mt-2 flex w-full items-start gap-1.5 rounded-xl bg-[#FFFBF3] px-2 py-1.5 text-left active:scale-[0.99]"
               >
-                <span className="text-[15px] leading-none">{meta.emoji}</span>
-                <span className={cn('text-[10px] font-bold leading-none', active ? 'text-hohai-700' : 'text-ink-700')}>
-                  {meta.label}
-                </span>
-                <span className="w-full truncate text-center text-[8px] leading-none text-ink-400">
-                  {meta.persona} · {quickSub(r)}
-                </span>
+                <Tag
+                  color={DORM_NOTICE_META[dormNotice.type].color}
+                  bg={DORM_NOTICE_META[dormNotice.type].bg}
+                  className="shrink-0"
+                >
+                  {DORM_NOTICE_META[dormNotice.type].label}
+                </Tag>
+                <span className="line-2 min-w-0 flex-1 text-[9.5px] leading-snug text-ink-600">{dormNotice.title}</span>
               </button>
-            );
-          })}
-        </div>
-        <button
-          onClick={() => {
-            switchRole('guest');
-            toast('已退出统一认证，进入游客浏览态', 'info');
-          }}
-          className="mt-1.5 w-full text-center text-[9px] text-ink-300 active:opacity-70"
-        >
-          退出登录 · 游客浏览
-        </button>
+            ) : (
+              <p className="mt-2 text-[9px] text-ink-400">暂无本楼栋公告，后勤发布后会置顶提醒。</p>
+            )}
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {[
+                { label: '洗衣下单', tab: 'utility' },
+                { label: '云打印', tab: 'print' },
+                { label: '教学楼咖啡', tab: 'coffee' },
+              ].map((s) => (
+                <button
+                  key={s.tab}
+                  onClick={() => navigate(`/dorm-life?tab=${s.tab}`)}
+                  className="rounded-xl bg-hohai-50 px-1 py-2 text-[9.5px] font-semibold text-hohai-700 active:scale-95"
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </Card>
+        )}
 
-        {role === 'staff' ? (
+        {role === 'staff' && (
           <button
             onClick={() => navigate('/staff-workbench')}
             className="mt-2 w-full rounded-2xl bg-white p-3 text-left shadow-soft active:scale-[0.99]"
@@ -220,7 +334,7 @@ export function Profile() {
                 <Building2 size={16} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-[11.5px] font-bold text-ink-900">后勤服务工作台</span>
+                <span className="block text-[11.5px] font-bold text-ink-900">后勤服务工作台快捷入口</span>
                 <span className="mt-0.5 block truncate text-[9px] text-ink-400">食堂推热 · 宿管公告 · 报修与设备</span>
               </span>
               <span className="shrink-0 rounded-lg bg-[#F59E0B] px-2 py-1 text-[9px] font-semibold text-white">进入</span>
@@ -238,37 +352,45 @@ export function Profile() {
               ))}
             </div>
           </button>
-        ) : role === 'student' ? (
-          <button
-            onClick={() => navigate('/dorm-life')}
-            className="mt-2 flex w-full items-center gap-2.5 rounded-2xl bg-white p-3 text-left shadow-soft active:scale-[0.99]"
-          >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
-              <Waves size={15} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[11.5px] font-bold text-ink-900">当前身份专属入口 · 宿舍水电</span>
-              <span className="mt-0.5 block truncate text-[9px] text-ink-400">余量 · 账单 · 宿管公告 · 楼栋周贡献榜</span>
-            </span>
-            <span className="shrink-0 rounded-lg bg-hohai-700 px-2 py-1 text-[9px] font-semibold text-white">进入</span>
-          </button>
-        ) : role === 'teacher' ? (
+        )}
+
+        {role === 'teacher' && (
           <button
             onClick={() => navigate('/academics?tab=courses')}
-            className="mt-2 flex w-full items-center gap-2.5 rounded-2xl bg-white p-3 text-left shadow-soft active:scale-[0.99]"
+            className="mt-2 w-full rounded-2xl bg-white p-3 text-left shadow-soft active:scale-[0.99]"
           >
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
-              <Award size={15} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block text-[11.5px] font-bold text-ink-900">当前身份专属入口 · 私密建议信箱</span>
-              <span className="mt-0.5 block truncate text-[9px] text-ink-400">认领课程 · 查收匿名建议</span>
-            </span>
-            <span className="shrink-0 rounded-lg bg-hohai-700 px-2 py-1 text-[9px] font-semibold text-white">进入</span>
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
+                <Award size={15} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[11.5px] font-bold text-ink-900">教学反馈信箱快捷入口</span>
+                <span className="mt-0.5 block truncate text-[9px] text-ink-400">认领课程 · 查收匿名建议 · 标记已阅采纳</span>
+              </span>
+              {teacher.pendingAdvice > 0 && (
+                <span className="shrink-0 rounded-full bg-danger px-2 py-[2px] text-[9px] font-bold text-white">
+                  {teacher.pendingAdvice}
+                </span>
+              )}
+            </div>
+            <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+              {[
+                { k: '未读私密建议', v: String(teacher.pendingAdvice) },
+                { k: '累计建议', v: String(teacher.totalAdvice) },
+                { k: '已认领课程', v: `${teacher.claimed}/${teacher.courses.length}` },
+              ].map((s) => (
+                <span key={s.k} className="rounded-xl bg-hohai-50 px-1.5 py-1.5 text-center">
+                  <span className="tnum block text-[14px] font-black leading-none text-hohai-700">{s.v}</span>
+                  <span className="mt-0.5 block text-[8px] leading-none text-ink-400">{s.k}</span>
+                </span>
+              ))}
+            </div>
           </button>
-        ) : (
+        )}
+
+        {role === 'guest' && (
           <div className="mt-2 rounded-xl bg-white/70 px-3 py-2 text-[9px] text-ink-400">
-            游客仅可浏览公开内容，完成统一认证后解锁全部入口与浪花积分。
+            游客仅可浏览公开内容，完成统一认证后解锁宿舍、工作台、成绩与浪花积分。
           </div>
         )}
 
@@ -346,6 +468,56 @@ export function Profile() {
           )}
         </div>
 
+        {/* 通行码与奥蓝状态 */}
+        <SectionHeader
+          className="mt-4"
+          title="身份通行"
+          subtitle="动态通行码 · 奥蓝门户状态"
+          icon={<QrCode size={13} className="text-hohai-600" />}
+        />
+        <Card className="divide-y divide-hohai-50">
+          <button
+            onClick={() => setPasscodeOpen(true)}
+            className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left active:bg-hohai-50/60"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
+              <QrCode size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11px] font-semibold text-ink-800">动态校园通行码</span>
+              <span className="mt-0.5 block text-[8.5px] text-ink-400">随身份自适应 · 30 秒刷新 · 校训防伪条</span>
+            </span>
+            <span className="shrink-0 rounded-lg bg-hohai-700 px-2 py-1 text-[9px] font-semibold text-white">出示</span>
+          </button>
+          <button
+            onClick={() => navigate('/aolan')}
+            className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left active:bg-hohai-50/60"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EAF3FB] text-[#0A6CA8]">
+              <ScrollText size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11px] font-semibold text-ink-800">奥蓝门户 · 学业事务</span>
+              <span className="mt-0.5 block text-[8.5px] text-ink-400">请假审批 · 在读证明 · 成绩单办理进度</span>
+            </span>
+            <Tag color="#0A6CA8" bg="#EAF3FB">
+              已联通
+            </Tag>
+          </button>
+          <button
+            onClick={() => navigate('/grades')}
+            className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left active:bg-hohai-50/60"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#ECFDF5] text-[#0E6B4F]">
+              <BadgeCheck size={15} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11px] font-semibold text-ink-800">成绩单与 GPA</span>
+              <span className="mt-0.5 block text-[8.5px] text-ink-400">教务处同步 · 自动绩点计算</span>
+            </span>
+          </button>
+        </Card>
+
         {/* 海宝皮肤 */}
         <SectionHeader
           className="mt-4"
@@ -358,7 +530,7 @@ export function Profile() {
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-bold text-ink-900">白鹭「海宝」</div>
             <p className="mt-0.5 text-[8.5px] leading-relaxed text-ink-400">
-              点一下海宝会说话；兑换对应福利即可解锁更多河海配色。
+              点一下海宝会说话；在福利商城兑换对应皮肤即可解锁换装。
             </p>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {HAIBAO_SKINS.map((s) => {
@@ -392,6 +564,89 @@ export function Profile() {
           </div>
         </Card>
 
+        {/* AI 引擎设置 */}
+        <SectionHeader
+          className="mt-4"
+          title="AI 引擎设置"
+          subtitle="云端智谱 · 本地兜底 · 双端防 429"
+          icon={<Sparkles size={13} className="text-hohai-600" />}
+        />
+        <Card className="overflow-hidden">
+          <button
+            onClick={() => setEngineOpen((v) => !v)}
+            className="flex w-full items-center justify-between px-3 py-2.5 active:bg-hohai-50/60"
+          >
+            <span className="flex items-center gap-1.5 text-[11px] font-bold text-ink-800">
+              {connection === 'online' ? (
+                <Wifi size={13} className="text-[#0E6B4F]" />
+              ) : (
+                <WifiOff size={13} className="text-[#B45309]" />
+              )}
+              {connection === 'online' ? '云端已连接' : '当前为本地引擎'}
+              <Tag color={connection === 'online' ? '#0E6F5C' : '#B45309'} bg={connection === 'online' ? '#ECFDF5' : '#FFF7ED'}>
+                {connection === 'online' ? '后端在线' : '静态可用'}
+              </Tag>
+            </span>
+            <ChevronDown size={14} className={cn('text-ink-300 transition-transform', engineOpen && 'rotate-180')} />
+          </button>
+          {engineOpen && (
+            <div className="space-y-2.5 border-t border-hohai-50 px-3 py-2.5">
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="rounded-xl bg-hohai-50/70 px-2 py-1.5">
+                  <div className="text-[8.5px] text-ink-400">云端模型</div>
+                  <div className="mt-0.5 text-[10px] font-semibold text-ink-700">
+                    {connection === 'online' ? '智谱 glm-4.7-flash' : '未连接后端'}
+                  </div>
+                  <div className="mt-0.5 text-[7.5px] text-ink-300">串行队列 · 备用 glm-z1-flash</div>
+                </div>
+                <div className="rounded-xl bg-[#ECFDF5] px-2 py-1.5">
+                  <div className="text-[8.5px] text-[#0E6B4F]">本地引擎</div>
+                  <div className="mt-0.5 text-[10px] font-semibold text-[#0E6B4F]">on-campus-engine</div>
+                  <div className="mt-0.5 text-[7.5px] text-[#0E6B4F]/70">零 429 · 断网可用</div>
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 text-[9.5px] font-semibold text-ink-600">智谱 API Key（选填）</div>
+                <input
+                  value={keyDraft}
+                  onChange={(e) => setKeyDraft(e.target.value)}
+                  type="password"
+                  placeholder="sk-... 仅保存在当前浏览器 sessionStorage"
+                  className={inputClass}
+                />
+                <div className="mt-1.5 flex gap-1.5">
+                  <PrimaryButton className="flex-1" variant="soft" onClick={saveKey}>
+                    保存到本会话
+                  </PrimaryButton>
+                  <PrimaryButton
+                    className="flex-1"
+                    variant="ghost"
+                    disabled={testing}
+                    onClick={() => {
+                      void testEngine();
+                    }}
+                  >
+                    {testing ? '测试中…' : '测试连通'}
+                  </PrimaryButton>
+                </div>
+                {testResult && <p className="mt-1 rounded-lg bg-hohai-50 px-2 py-1 text-[8.5px] leading-relaxed text-ink-500">{testResult}</p>}
+                <p className="mt-1 text-[8px] leading-relaxed text-ink-300">
+                  不填 Key 也能完整演示：后端在线走服务器队列，公开静态链接自动使用本地实时引擎，全站零报错。
+                </p>
+              </div>
+
+              <button
+                onClick={() => setResetOpen(true)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] py-2 text-[10.5px] font-semibold text-danger active:scale-[0.99]"
+              >
+                <RefreshCw size={12} />
+                一键恢复初始演示数据
+              </button>
+            </div>
+          )}
+        </Card>
+
         {/* 版本信息 */}
         <SectionHeader
           className="mt-4"
@@ -402,6 +657,8 @@ export function Profile() {
         <Card className="divide-y divide-hohai-50">
           <InfoRow label="版本号" value={APP_VERSION} />
           <InfoRow label="构建时间" value={APP_BUILD} />
+          <InfoRow label="当前身份" value={ROLE_META[role].label} />
+          <InfoRow label="入校时间" value={formatRelative(user.createdAt)} />
         </Card>
 
         <Card className="mt-2 overflow-hidden">
@@ -441,18 +698,8 @@ export function Profile() {
           )}
         </Card>
 
-        <button
-          onClick={() => setResetOpen(true)}
-          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] py-2.5 text-[11px] font-semibold text-danger active:scale-[0.99]"
-        >
-          <RefreshCw size={13} />
-          恢复默认数据
-        </button>
-
         <div className="mt-3 pb-1 text-center text-[8.5px] leading-relaxed text-ink-300">
-          {APP_SLOGAN} · {APP_NAME}
-          <br />
-          校园数据实时保存，刷新页面不会丢失
+          水之子 v{APP_VERSION}
         </div>
       </div>
 
@@ -460,7 +707,7 @@ export function Profile() {
         <div className="px-4 py-5">
           <div className="flex items-center gap-1.5 text-[13px] font-bold text-ink-900">
             <RefreshCw size={14} className="text-danger" />
-            恢复默认数据？
+            恢复初始演示数据？
           </div>
           <p className="mt-1.5 text-[10px] leading-relaxed text-ink-500">
             将清空当前账号的报修提案、积分与兑换记录，并恢复三校区默认内容。此操作不可撤销，适合演示前重置。

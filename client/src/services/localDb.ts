@@ -8,7 +8,7 @@ import { IOT_DEVICE_CATALOG } from '../shared/seedData';
 import type { CampusId, IotOrder } from '../shared/types';
 
 const KEY = 'szz.db';
-export const DB_SCHEMA_VERSION = 7;
+export const DB_SCHEMA_VERSION = 10;
 
 let cache: LocalDb | null = null;
 
@@ -29,6 +29,7 @@ function normalize(raw: Partial<LocalDb>): LocalDb {
     courses: raw.courses ?? seed.courses,
     records: raw.records ?? seed.records,
     welfare: raw.welfare ?? seed.welfare,
+    alumniReferrals: raw.alumniReferrals ?? seed.alumniReferrals,
     dorm: raw.dorm ?? seed.dorm,
     stamps: raw.stamps ?? [],
     achievements: raw.achievements ?? [],

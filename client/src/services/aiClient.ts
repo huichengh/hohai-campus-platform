@@ -5,7 +5,7 @@
 
 import { getConnectionMode } from './api';
 import { getCampus, getCanteenNames, haversineKm, walkMinutes, formatKm } from '../shared/campusGeoConfig';
-import type { CampusId, Course, DailyDish } from '../shared/types';
+import type { CampusId, CareerIndustry, Course, DailyDish } from '../shared/types';
 import { getBusRoutes, getLibrarySeats } from '../shared/liveData';
 import {
   currentUser,
@@ -377,11 +377,9 @@ export async function recognizeFood(imageDataUrl: string): Promise<FoodRecogniti
 }
 
 export const AI_SUGGESTIONS = [
-  '今天吃什么？帮我避开爆满食堂',
-  '图书馆现在还有座位吗',
-  '去南京南站怎么走，校巴几点',
-  '我的浪花积分能换什么',
-  '帮我润色一条校园共创建议',
+  '江宁现在哪间食堂不挤？',
+  '水利类专业课怎么选更稳？',
+  '我的浪花积分能换什么福利？',
 ];
 
 /** 计算校区到周边真实 POI 的距离与耗时（供地图页与 AI 使用） */
@@ -552,6 +550,185 @@ export async function analyzeItem(imageDataUrl: string, sample?: ItemSampleKey):
   return { ...ITEM_SAMPLES[fallbackKey], source: 'local' };
 }
 
+/* ------------------------------ 校招 AI 模拟面试（3 题） ------------------------------ */
+
+export interface MockQuestion {
+  q: string;
+  reference: string;
+}
+
+export interface MockEvaluation {
+  match: number;
+  highlight: string;
+  advice: string;
+  source: ChatResult['source'];
+}
+
+const INTERVIEW_BANK: Record<CareerIndustry, MockQuestion[]> = {
+  水利央国企: [
+    { q: '请用一分钟介绍自己，并说明为什么选择水利行业？', reference: '我主修水利水电工程，做过流域水文课程设计，熟悉水文计算与防洪调度，希望把专业能力用在国家水网建设上。' },
+    { q: '如果汛期水位快速上涨，你会如何参与应急处置？', reference: '先按预案上报并核对水情数据，配合值班调度完成预警发布，同时记录处置过程，事后复盘完善预案。' },
+    { q: '谈谈你对长江大保护与智慧水利的理解。', reference: '长江大保护强调系统治理，智慧水利通过监测感知与模型预测提升调度效率，两者结合能兼顾生态与安全。' },
+  ],
+  电网能源: [
+    { q: '为什么选择电网行业？你了解哪些岗位方向？', reference: '电网关系能源安全，我关注继电保护与新能源并网方向，课程与实习都围绕电力系统展开。' },
+    { q: '发现设备出现异常告警，你会怎么处理？', reference: '先确认告警等级与影响范围，按规程隔离故障并上报，配合检修人员完成消缺和记录。' },
+    { q: '新能源大规模接入对电网有什么挑战？', reference: '出力波动带来调峰与消纳压力，需要储能、需求响应与更精细的预测调度协同解决。' },
+  ],
+  基建交通: [
+    { q: '请介绍一个你参与过的工程或课程设计项目。', reference: '我参与过校园排水改造课程设计，负责汇水面积计算与管径选型，最终方案通过答辩并优化了造价。' },
+    { q: '项目工期紧张时，你如何协调质量与进度？', reference: '先拆解关键线路，明确质量控制点，采用样板引路与日清日结，把风险提前暴露在例会中解决。' },
+    { q: '你如何看待一线项目驻场工作？', reference: '驻场能最快理解现场约束，我愿意从一线做起，把图纸与现场差异及时反馈给设计团队。' },
+  ],
+  互联网AI: [
+    { q: '请介绍一个你做的数据分析或算法项目。', reference: '我用校园客流数据做了用餐高峰预测，完成特征工程与模型对比，准确率提升约 12%。' },
+    { q: '手撕代码时你如何保证边界情况正确？', reference: '先明确输入输出与约束，写出主逻辑后补充空值、重复与极端规模测试，再优化复杂度。' },
+    { q: '为什么选择把 AI 用在水利或校园场景？', reference: '行业数据价值高但数字化程度不足，AI 能在预测与调度上产生直接效益，也符合我的专业背景。' },
+  ],
+  选调: [
+    { q: '请结合经历谈谈你为什么报考选调生？', reference: '我在校期间参与基层志愿服务，理解政策落地的难点，希望把专业能力带到基层治理一线。' },
+    { q: '如果被分配到乡镇，你如何快速开展工作？', reference: '先走访摸清村情与群众诉求，建立问题台账，向前辈学习群众工作方法，从小事做起建立信任。' },
+    { q: '谈谈你对共同富裕与基层治理的理解。', reference: '共同富裕需要产业与公共服务协同，基层治理要把政策转成群众可感知的服务，注重参与和公开。' },
+  ],
+};
+
+function companySeed(text: string): number {
+  return text.split('').reduce((s, c) => s + c.charCodeAt(0), 0);
+}
+
+/** 按河海特色行业生成 3 道高频面试题（本地即时，不依赖网络） */
+export function mockInterviewQuestions(company: string, industry: CareerIndustry): MockQuestion[] {
+  const bank = INTERVIEW_BANK[industry] ?? INTERVIEW_BANK['水利央国企'];
+  const offset = companySeed(company) % bank.length;
+  return [0, 1, 2].map((i) => bank[(offset + i) % bank.length]);
+}
+
+function normalizeQuestions(raw: unknown): MockQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const list = raw
+    .map((item) => {
+      const o = item as { q?: unknown; reference?: unknown; a?: unknown };
+      const q = typeof o.q === 'string' ? o.q.trim() : '';
+      const reference =
+        typeof o.reference === 'string' ? o.reference.trim() : typeof o.a === 'string' ? o.a.trim() : '';
+      return { q, reference };
+    })
+    .filter((x) => x.q && x.reference);
+  return list.length >= 3 ? list.slice(0, 3) : [];
+}
+
+/** 优先云端实时出题，失败静默回退本地题库（零报错） */
+export async function fetchMockInterviewQuestions(
+  company: string,
+  title: string,
+  industry: CareerIndustry,
+): Promise<{ questions: MockQuestion[]; source: ChatResult['source'] }> {
+  const local = mockInterviewQuestions(company, industry);
+  const prompt = `你是河海大学校招面试官。请为「${company}」的「${title}」岗位（行业：${industry}）出 3 道高频面试真题，并给出每题 40 字内的参考回答。严格输出 JSON：{"questions":[{"q":"题目","reference":"参考回答"}]}，不要输出其他内容。`;
+  const key = getTempKey();
+  if (key) {
+    try {
+      const text = await callDirect(prompt, key);
+      const parsed = extractJson<{ questions?: unknown }>(text, {});
+      const questions = normalizeQuestions(parsed.questions);
+      if (questions.length) return { questions, source: 'cloud-direct' };
+    } catch {
+      /* 静默回退 */
+    }
+  }
+  if (getConnectionMode() === 'online') {
+    try {
+      const res = await fetch('/api/ai/mock-interview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'questions', company, title, industry }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { questions?: unknown };
+        const questions = normalizeQuestions(data.questions);
+        if (questions.length) return { questions, source: 'cloud-server' };
+      }
+    } catch {
+      /* 静默回退 */
+    }
+  }
+  return { questions: local, source: 'local' };
+}
+
+const ADVICE_BANK: Record<CareerIndustry, string> = {
+  水利央国企: '补充一条与水情数据或防洪调度相关的量化成果，会更有说服力。',
+  电网能源: '回答中加上规程编号或安全操作顺序，能体现现场意识。',
+  基建交通: '用「背景—动作—结果」讲项目，补上工期或造价的量化结果。',
+  互联网AI: '把项目指标讲成可对比的数字，并说明你负责的具体模块。',
+  选调: '多结合一个真实的群众工作案例，避免只讲宏观概念。',
+};
+
+/** 3 题答完即时评估：云端优先，异常自动回退本地规则，零 429 报错 */
+export async function evaluateMockInterview(input: {
+  company: string;
+  title: string;
+  industry: CareerIndustry;
+  qa: { q: string; a: string }[];
+}): Promise<MockEvaluation> {
+  const { company, title, industry, qa } = input;
+  const prompt = `你是河海大学校招面试官。岗位：${company} · ${title}（${industry}）。候选人 3 题回答如下：
+${qa.map((item, i) => `${i + 1}. ${item.q}\n回答：${item.a || '（未回答）'}`).join('\n')}
+请严格输出 JSON：{"match":0-100,"highlight":"一条回答亮点(30字内)","advice":"一条针对性改进建议(40字内)"}，不要输出其他内容。`;
+
+  const key = getTempKey();
+  if (key) {
+    try {
+      const text = await callDirect(prompt, key);
+      const parsed = extractJson<Partial<MockEvaluation>>(text, {});
+      if (typeof parsed.match === 'number' && parsed.highlight && parsed.advice) {
+        return {
+          match: Math.max(0, Math.min(100, Math.round(parsed.match))),
+          highlight: parsed.highlight,
+          advice: parsed.advice,
+          source: 'cloud-direct',
+        };
+      }
+    } catch {
+      /* 继续降级 */
+    }
+  }
+  if (getConnectionMode() === 'online') {
+    try {
+      const res = await fetch('/api/ai/mock-interview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'evaluate', company, title, industry, qa }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { evaluation?: Partial<MockEvaluation> };
+        const parsed = data.evaluation ?? {};
+        if (typeof parsed.match === 'number' && parsed.highlight && parsed.advice) {
+          return {
+            match: Math.max(0, Math.min(100, Math.round(parsed.match))),
+            highlight: parsed.highlight,
+            advice: parsed.advice,
+            source: 'cloud-server',
+          };
+        }
+      }
+    } catch {
+      /* 继续降级 */
+    }
+  }
+
+  const answered = qa.map((x) => x.a.trim()).filter(Boolean);
+  const chars = answered.join('').length;
+  const keywordBonus = /河海|水利|数据|项目|团队|规程|调度|实习/.test(answered.join('')) ? 6 : 0;
+  const match = Math.max(52, Math.min(96, 62 + Math.min(24, Math.round(chars / 9)) + keywordBonus));
+  const first = answered[0] ?? '暂未作答';
+  return {
+    match,
+    highlight: first.length > 28 ? `${first.slice(0, 28)}…` : first,
+    advice: ADVICE_BANK[industry] ?? ADVICE_BANK['水利央国企'],
+    source: 'local',
+  };
+}
+
 /** 本地实时引擎（Session 5 云端不可用时的兜底） */
 export const localAiEngine = {
   chat,
@@ -560,4 +737,6 @@ export const localAiEngine = {
   polishReview,
   polishProposal,
   analyzeItem,
+  mockInterviewQuestions,
+  evaluateMockInterview,
 };

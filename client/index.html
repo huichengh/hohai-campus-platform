@@ -5,11 +5,46 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#004B97" />
     <meta name="description" content="水之子 · 河海大学 AI 驱动五方共赢智慧校园应用" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23004B97'/%3E%3Cpath d='M10 38c6-5 12-5 18 0s12 5 18 0 8-4 12-2v10c-6 3-12 3-18-1s-12-5-18 0-10 5-12 3V38z' fill='%2300A6D6'/%3E%3Ccircle cx='32' cy='24' r='7' fill='%23fff'/%3E%3C/svg%3E" />
+    <link rel="icon" type="image/jpeg" href="./brand-emblem.jpg" />
+    <link rel="apple-touch-icon" href="./brand-emblem-180.png" />
     <title>水之子 · 河海大学智慧校园</title>
+    <style>
+      .boot-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        background: #f3f8fc;
+      }
+      .boot-emblem {
+        width: 48px;
+        height: 48px;
+        border-radius: 9999px;
+        object-fit: cover;
+        box-shadow: 0 10px 28px -14px rgba(0, 75, 151, 0.55);
+        animation: boot-breathe 1.6s ease-in-out infinite;
+      }
+      .boot-text {
+        font-size: 10px;
+        letter-spacing: 0.2em;
+        color: #8aa4bb;
+      }
+      @keyframes boot-breathe {
+        0%, 100% { transform: scale(1); opacity: 0.85; }
+        50% { transform: scale(1.08); opacity: 1; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-splash">
+        <img class="boot-emblem" src="./brand-emblem.jpg" alt="" />
+        <div class="boot-text">水之子 · 加载中</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

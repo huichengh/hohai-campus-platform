@@ -157,6 +157,114 @@ function endpointsFromEnv(): Record<IotDeviceType, VendorEndpoint> {
   };
 }
 
+/* ------------------------------ 保卫处道闸 / 门禁预留接口 ------------------------------ */
+
+export interface GateAccessRequest {
+  passCode: string;
+  campusId: CampusId;
+  name: string;
+  plate?: string;
+  direction: 'in' | 'out';
+}
+
+export interface GateAccessResult {
+  accepted: boolean;
+  gate?: string;
+  message: string;
+  vendor: string;
+}
+
+/** 道闸厂商标准适配接口：真实厂商按此实现即可无缝替换 */
+export interface GateAccessVendorAdapter {
+  readonly vendor: string;
+  /** 校验临时通行凭证并抬杆放行 */
+  openBarrier(input: GateAccessRequest): Promise<GateAccessResult>;
+  /** 查询道闸在线状态 */
+  listGates(campusId: CampusId): Promise<{ gateId: string; name: string; online: boolean }[]>;
+}
+
+export class MockGateAccessAdapter implements GateAccessVendorAdapter {
+  readonly vendor = 'mock';
+
+  async openBarrier(input: GateAccessRequest): Promise<GateAccessResult> {
+    return {
+      accepted: Boolean(input.passCode),
+      gate: `${input.campusId}-gate-1`,
+      message: input.passCode ? '凭证有效，模拟抬杆放行' : '凭证为空，拒绝放行',
+      vendor: this.vendor,
+    };
+  }
+
+  async listGates(campusId: CampusId) {
+    return [
+      { gateId: `${campusId}-gate-1`, name: '南门', online: true },
+      { gateId: `${campusId}-gate-2`, name: '西门', online: true },
+    ];
+  }
+}
+
+export class HttpGateAccessAdapter implements GateAccessVendorAdapter {
+  readonly vendor = 'vendor_http';
+
+  constructor(private base: string, private token: string) {}
+
+  private async call<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${this.base}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (!res.ok) throw new Error(`gate gateway ${res.status}`);
+    return (await res.json()) as T;
+  }
+
+  async openBarrier(input: GateAccessRequest): Promise<GateAccessResult> {
+    try {
+      const data = await this.call<{ accepted?: boolean; gate?: string; message?: string }>('/gate/open', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return {
+        accepted: Boolean(data.accepted),
+        gate: data.gate,
+        message: data.message ?? '道闸网关已响应',
+        vendor: this.vendor,
+      };
+    } catch {
+      return new MockGateAccessAdapter().openBarrier(input);
+    }
+  }
+
+  async listGates(campusId: CampusId) {
+    try {
+      const data = await this.call<{ gates?: { gateId: string; name: string; online: boolean }[] }>(
+        `/gate/list?campusId=${encodeURIComponent(campusId)}`,
+      );
+      return data.gates ?? [];
+    } catch {
+      return new MockGateAccessAdapter().listGates(campusId);
+    }
+  }
+}
+
+let cachedGate: GateAccessVendorAdapter | null = null;
+
+/** GATE_API_BASE_URL / GATE_API_KEY 配置后自动启用真实道闸网关，否则回退 mock */
+export function getGateAccessAdapter(): GateAccessVendorAdapter {
+  if (cachedGate) return cachedGate;
+  const base = process.env.GATE_API_BASE_URL ?? '';
+  const key = process.env.GATE_API_KEY ?? '';
+  cachedGate = base ? new HttpGateAccessAdapter(base, key) : new MockGateAccessAdapter();
+  return cachedGate;
+}
+
+export function resetGateAccessAdapter() {
+  cachedGate = null;
+}
+
 let cached: IotVendorAdapter | null = null;
 
 export function getIotAdapter(): IotVendorAdapter {

@@ -8,6 +8,7 @@ import {
   Flame,
   Megaphone,
   ShieldAlert,
+  ShieldCheck,
   UtensilsCrossed,
   Wrench,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import {
   inputClass,
 } from '../components/ui';
 import { useApp } from '../store/AppProvider';
+import { GatePassApproval } from '../components/GatePassModule';
 import { CAMPUS_NAME, cn, formatRelative } from '../shared/utils';
 import { CAMPUS_TABS, DEVICE_META, DISH_STATUS_META, DORM_NOTICE_META } from '../shared/constants';
 import { getDormBuildings } from '../shared/campusGeoConfig';
@@ -384,6 +386,14 @@ export function StaffWorkbench() {
         {tab === 'repair' && (
           <div className="mt-3">
             <SectionHeader
+              title="入校报备审批"
+              subtitle="与报修同区紧凑收纳 · 批准后自动推送凭证"
+              icon={<ShieldCheck size={13} className="text-[#0A6CA8]" />}
+            />
+            <GatePassApproval campusId={campusId} />
+
+            <SectionHeader
+              className="mt-3"
               title="报修工单"
               subtitle={`${CAMPUS_NAME[campusId]} · 接单维修 → 标记完工自动回推通知`}
               icon={<Wrench size={13} className="text-hohai-600" />}

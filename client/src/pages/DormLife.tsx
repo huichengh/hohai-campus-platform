@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   BadgeCheck,
@@ -37,6 +37,7 @@ import { CAMPUS_NAME, cn, formatRelative } from '../shared/utils';
 import { DORM_NOTICE_META } from '../shared/constants';
 import {
   completeIotOrder,
+  countPrintCoupons,
   dormRanking,
   getDorm,
   listDevices,
@@ -45,6 +46,7 @@ import {
   payDormBill,
   placeIotOrder,
   rechargeDorm,
+  usePrintCoupon,
 } from '../services/dataService';
 import type { DeviceStatus, IotOrder } from '../shared/types';
 
@@ -85,13 +87,18 @@ function deviceStatusTag(device: DeviceStatus) {
 
 export function DormLife() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { campusId, rev, bump, toast } = useApp();
   const dorm = useMemo(() => getDorm(), [rev]);
   const ranking = useMemo(() => dormRanking(dorm.campusId), [dorm.campusId, rev]);
   const notices = useMemo(() => listDormNotices(dorm.campusId, dorm.building), [dorm.campusId, dorm.building, rev]);
   const devices = useMemo(() => listDevices(dorm.campusId), [dorm.campusId, rev]);
   const campusDevices = useMemo(() => listDevices(campusId), [campusId, rev]);
-  const [tab, setTab] = useState<DormTab>('utility');
+  const printCoupons = useMemo(() => countPrintCoupons(), [rev]);
+  const rawTab = searchParams.get('tab');
+  const [tab, setTab] = useState<DormTab>(
+    rawTab === 'print' || rawTab === 'coffee' || rawTab === 'utility' ? rawTab : 'utility',
+  );
   const [tick, setTick] = useState(Date.now());
 
   const [rechargeOpen, setRechargeOpen] = useState(false);
@@ -210,11 +217,12 @@ export function DormLife() {
     const copies = Math.max(1, Math.min(20, Number(printCopies) || 1));
     const code = `P-${String(Math.floor(1000 + Math.random() * 9000))}`;
     const detail = `${printFile} · ${printColor === 'bw' ? '黑白' : '彩印'} · ${printDuplex === 'double' ? '双面' : '单面'} × ${copies} 份`;
+    const couponUsed = useCoupon && printCoupons > 0 ? usePrintCoupon() : false;
     const res = placeIotOrder({
       campusId,
       deviceId: target.id,
-      amount: useCoupon ? 0 : copies * (printColor === 'color' ? 0.5 : 0.1),
-      detail,
+      amount: couponUsed ? 0 : copies * (printColor === 'color' ? 0.5 : 0.1),
+      detail: couponUsed ? `${detail} · 打印券核销` : detail,
       pickupCode: code,
       status: 'accepted',
     });
@@ -222,7 +230,7 @@ export function DormLife() {
       toast(res.message, 'error');
       return;
     }
-    toast(`${useCoupon ? '已核销免费打印券，' : ''}取件码 ${code}，请到 ${target.building} 取件`, 'success');
+    toast(`${couponUsed ? '已核销免费打印券，' : ''}取件码 ${code}，请到 ${target.building} 取件`, 'success');
     setPrintFile('');
     setUseCoupon(false);
     bump();
@@ -335,9 +343,12 @@ export function DormLife() {
 
         {tab === 'utility' && (
           <div className="mt-2.5">
-            <Card className="relative overflow-hidden border-0 bg-hohai-700 p-3.5 text-white shadow-float">
-              <HohaiPattern color="#FFFFFF" opacity={0.12} />
-              <div className="relative">
+            <Card
+              className="relative overflow-hidden rounded-2xl border-0 p-3.5 text-white shadow-md"
+              style={{ background: 'linear-gradient(135deg, #004B97 0%, #00A6D6 100%)' }}
+            >
+              <HohaiPattern className="z-0" color="#FFFFFF" opacity={0.15} />
+              <div className="relative z-10">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-[9.5px] text-white/70">宿舍水电 · 与门禁楼栋一致</div>
@@ -627,11 +638,12 @@ export function DormLife() {
 
               <button
                 onClick={() => setUseCoupon((v) => !v)}
-                className="mt-2 flex w-full items-center justify-between rounded-xl bg-hohai-50/70 px-3 py-2"
+                disabled={printCoupons <= 0}
+                className="mt-2 flex w-full items-center justify-between rounded-xl bg-hohai-50/70 px-3 py-2 disabled:opacity-55"
               >
                 <span className="flex items-center gap-1.5 text-[10px] font-semibold text-ink-700">
                   <BadgeCheck size={13} className="text-[#0E9F6E]" />
-                  使用免费打印券（剩余 1 张）
+                  使用免费打印券（剩余 {printCoupons} 张）
                 </span>
                 <span className={cn('h-4 w-7 rounded-full p-0.5 transition', useCoupon ? 'bg-[#0E9F6E]' : 'bg-ink-300')}>
                   <span className={cn('block h-3 w-3 rounded-full bg-white transition', useCoupon && 'translate-x-3')} />

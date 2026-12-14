@@ -176,6 +176,11 @@ export function Welfare() {
           <div className="mt-1 px-1 text-[9.5px] text-ink-400">
             {WELFARE_ZONES.find((z) => z.key === zone)?.desc}
           </div>
+          {zone === 'utility' && (
+            <div className="mt-1 rounded-lg bg-[#ECFDF5] px-2 py-1 text-[8.5px] leading-relaxed text-[#0E6B4F]">
+              免费打印券兑换后，可在「宿舍生活 · 云打印」下单时直接核销，0 元取件；海宝皮肤兑换后到「我的 · 海宝皮肤」换装。
+            </div>
+          )}
 
           <div className="mt-2 space-y-2">
             {items.length === 0 ? (

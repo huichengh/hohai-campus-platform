@@ -35,9 +35,16 @@ export function JudgeGuide() {
     <aside className="fixed left-6 top-24 z-40 hidden w-[262px] lg:block">
       <div className="rounded-2xl border border-white/70 bg-white/85 p-3.5 shadow-float backdrop-blur-xl">
         <div className="mb-2 flex items-start justify-between">
-          <div>
-            <div className="text-[13px] font-black text-ink-900">评委 3 分钟体验导览</div>
-            <div className="mt-0.5 text-[9.5px] text-ink-400">5 大必看闭环 · 一键直达</div>
+          <div className="flex items-center gap-2">
+            <img
+              src="./brand-emblem.jpg"
+              alt=""
+              className="h-8 w-8 shrink-0 rounded-full bg-white object-cover shadow-sm ring-1 ring-hohai-100"
+            />
+            <div>
+              <div className="text-[13px] font-black text-ink-900">评委 3 分钟体验导览</div>
+              <div className="mt-0.5 text-[9.5px] text-ink-400">5 大必看闭环 · 一键直达</div>
+            </div>
           </div>
           <button onClick={() => setCollapsed(true)} className="rounded-full p-1 text-ink-400 hover:bg-hohai-50">
             <ChevronLeft size={14} />

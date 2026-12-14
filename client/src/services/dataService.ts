@@ -6,7 +6,7 @@
 import { mutate, readDb, resetDb, persist, createIotOrder, updateIotOrder } from './localDb';
 import { mirror } from './api';
 import { logger } from './logger';
-import { isToday, startOfToday, uid } from '../shared/utils';
+import { CAMPUS_NAME, isToday, startOfToday, uid } from '../shared/utils';
 import { MAX_DAILY_POINTS, REPORT_COOLDOWN_MIN, DORM_NOTICE_META } from '../shared/constants';
 import { CAMPUS_GEO, STAMPS } from '../shared/campusGeoConfig';
 import { IOT_DEVICE_CATALOG } from '../shared/seedData';
@@ -28,6 +28,8 @@ import type {
   DormNotice,
   DormNoticeType,
   ErrandOrder,
+  GatePass,
+  GatePassStatus,
   GradeItem,
   IotOrder,
   MarketItem,
@@ -42,6 +44,7 @@ import type {
   StaffStats,
   TimetableSlot,
   User,
+  VisitType,
   WelfareItem,
 } from '../shared/types';
 
@@ -1665,7 +1668,7 @@ export function addPrivateAdvice(courseId: string, content: string): ActionResul
   mutate((db) => {
     const course = db.courses.find((c) => c.id === courseId);
     if (!course) return;
-    course.privateAdvice.unshift({
+    course.feedbacksJson.unshift({
       id: uid('pa'),
       content: content.trim(),
       authorName: '匿名同学',
@@ -1683,11 +1686,64 @@ export function adoptAdvice(courseId: string, adviceId: string): ActionResult {
   let result: ActionResult = { ok: false, message: '操作失败' };
   mutate((db) => {
     const course = db.courses.find((c) => c.id === courseId);
-    const advice = course?.privateAdvice.find((a) => a.id === adviceId);
+    const advice = course?.feedbacksJson.find((a) => a.id === adviceId);
     if (!course || !advice) return;
     advice.adopted = true;
     result = { ok: true, message: '已标记「已阅采纳」，学生端会看到你的回应' };
   });
+  return result;
+}
+
+/** 教师工作台汇总：私密建议总量 / 待阅数 / 认领进度 */
+export function teacherStats() {
+  const courses = readDb().courses;
+  const totalAdvice = courses.reduce((s, c) => s + c.feedbacksJson.length, 0);
+  const pendingAdvice = courses.reduce((s, c) => s + c.feedbacksJson.filter((a) => !a.adopted).length, 0);
+  return {
+    totalAdvice,
+    pendingAdvice,
+    claimed: courses.filter((c) => c.claimed).length,
+    unclaimed: courses.filter((c) => !c.claimed),
+    courses,
+  };
+}
+
+/** 学生提交 AI 润色通关攻略：每门课限一次，提交 +15 浪花 */
+export function addCourseGuide(courseId: string, content: string): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可提交通关攻略' };
+  const user = currentUser();
+  if (user.role !== 'student') return { ok: false, message: '请切换到学生端提交攻略' };
+  if (!content.trim()) return { ok: false, message: '攻略内容不能为空' };
+  let result: ActionResult = { ok: false, message: '提交失败' };
+  mutate((db) => {
+    const course = db.courses.find((c) => c.id === courseId);
+    if (!course) return;
+    if (course.guides.some((g) => g.authorId === user.id)) {
+      result = { ok: false, message: '这门课你已经提交过攻略了，可继续查看同学的分享' };
+      return;
+    }
+    course.guides.unshift({
+      id: uid('cg'),
+      content: content.trim(),
+      authorId: user.id,
+      authorName: user.name,
+      createdAt: new Date().toISOString(),
+    });
+    course.heat += 1;
+    const res = award(db, {
+      userId: user.id,
+      amount: 15,
+      reason: `提交「${course.name}」通关攻略`,
+      kind: 'activity',
+      refId: course.id,
+      campusId: user.homeCampusId,
+    });
+    result = { ok: true, message: `攻略已发布，${res.message}`, points: 15 };
+  });
+  if (result.ok) {
+    mirror('course-guide', { courseId });
+    logger.info('academic', `提交通关攻略 ${courseId}`);
+  }
   return result;
 }
 
@@ -1862,6 +1918,163 @@ export function listCareer(): (CareerItem & { recordId: string })[] {
   return getRecordPayloads<CareerItem>('career');
 }
 
+/** 校友内推面经（随种子数据发布） */
+export function listAlumniReferrals() {
+  return readDb().alumniReferrals;
+}
+
+/** 个人投递看板 */
+export interface JobApplication {
+  id: string;
+  careerId?: string;
+  company: string;
+  title: string;
+  industry: string;
+  stage: number;
+  appliedAt: string;
+}
+
+export const JOB_STAGES = ['已投递', '笔试', '面试', 'Offer'];
+
+export function listApplications(userId = currentUser().id): (JobApplication & { recordId: string })[] {
+  return getRecordPayloads<JobApplication>('job_app')
+    .filter((a) => {
+      const rec = readDb().records.find((r) => r.id === a.recordId);
+      return !rec?.userId || rec.userId === userId;
+    })
+    .sort((a, b) => b.appliedAt.localeCompare(a.appliedAt));
+}
+
+export function applyJob(career: CareerItem): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可投递岗位' };
+  const user = currentUser();
+  const exists = listApplications(user.id).some((a) => a.careerId === career.id);
+  if (exists) return { ok: false, message: '该岗位已在你的投递看板中' };
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'job_app',
+      campusId: career.campusId,
+      userId: user.id,
+      payload: {
+        id: uid('app'),
+        careerId: career.id,
+        company: career.company,
+        title: career.title,
+        industry: career.industry,
+        stage: 0,
+        appliedAt: new Date().toISOString(),
+      },
+      createdAt: new Date().toISOString(),
+    });
+    pushNotification(db, user.id, '投递已记录', `${career.company} · ${career.title}，进度可在投递看板查看。`, 'academic', career.id);
+  });
+  mirror('job-apply', { careerId: career.id });
+  return { ok: true, message: `已加入投递看板 · ${career.company}` };
+}
+
+export function advanceApplication(recordId: string): ActionResult {
+  let result: ActionResult = { ok: false, message: '投递记录不存在' };
+  mutate((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'job_app');
+    if (!rec) return;
+    const payload = rec.payload as unknown as JobApplication;
+    if (payload.stage >= JOB_STAGES.length - 1) {
+      result = { ok: false, message: '已到最终 Offer 阶段，静候佳音' };
+      return;
+    }
+    payload.stage += 1;
+    rec.payload = payload as unknown as Record<string, unknown>;
+    result = { ok: true, message: `${payload.company} 进度更新为「${JOB_STAGES[payload.stage]}」` };
+  });
+  return result;
+}
+
+/** 考研打卡：每日一次，奖励 +5 浪花 */
+export function hasKaoyanCheckinToday(userId = currentUser().id): boolean {
+  return readDb().records.some(
+    (r) => r.kind === 'kaoyan_checkin' && r.userId === userId && isToday(r.createdAt),
+  );
+}
+
+export function kaoyanCheckIn(): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可参与考研打卡' };
+  const user = currentUser();
+  if (hasKaoyanCheckinToday(user.id)) return { ok: false, message: '今天已经打过卡了，明天继续保持' };
+  let points = 0;
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'kaoyan_checkin',
+      campusId: user.homeCampusId,
+      userId: user.id,
+      payload: { at: new Date().toISOString(), minutes: 60 },
+      createdAt: new Date().toISOString(),
+    });
+    const res = award(db, {
+      userId: user.id,
+      amount: 5,
+      reason: '考研打卡',
+      kind: 'activity',
+      campusId: user.homeCampusId,
+    });
+    points = res.message.includes('+') ? 5 : 0;
+  });
+  return { ok: true, message: '考研打卡成功，浪花 +5，稳住节奏', points };
+}
+
+/** 公开蹭课组队：按课表节次聚合 */
+export interface AuditGroup {
+  slotId: string;
+  name: string;
+  location: string;
+  note: string;
+  members: string[];
+  recordId: string;
+}
+
+export function listAuditGroups(): AuditGroup[] {
+  return getRecordPayloads<Omit<AuditGroup, 'recordId'>>('audit_group').map((g) => ({
+    ...g,
+    recordId: (g as unknown as { recordId: string }).recordId,
+  }));
+}
+
+export function joinAuditGroup(slot: TimetableSlot): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可加入蹭课组队' };
+  const user = currentUser();
+  const groups = listAuditGroups();
+  const mine = groups.find((g) => g.slotId === slot.id);
+  if (mine?.members.includes(user.id)) return { ok: false, message: '你已经在这节课的组队里了' };
+  let result: ActionResult = { ok: false, message: '组队失败' };
+  mutate((db) => {
+    const rec = db.records.find((r) => r.kind === 'audit_group' && (r.payload as { slotId?: string }).slotId === slot.id);
+    if (rec) {
+      const payload = rec.payload as unknown as AuditGroup;
+      payload.members.push(user.id);
+      rec.payload = payload as unknown as Record<string, unknown>;
+    } else {
+      db.records.unshift({
+        id: uid('rec'),
+        kind: 'audit_group',
+        campusId: user.homeCampusId,
+        userId: user.id,
+        payload: {
+          slotId: slot.id,
+          name: slot.name,
+          location: slot.location,
+          note: '公开蹭课组队 · 结伴旁听不孤单',
+          members: [user.id],
+        },
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const count = rec ? (rec.payload as unknown as AuditGroup).members.length : 1;
+    result = { ok: true, message: `已加入「${slot.name}」蹭课组队，当前 ${count} 人` };
+  });
+  return result;
+}
+
 export function isCareerJoined(careerId: string): boolean {
   return listTimetable().some((t) => (t as TimetableSlot & { careerId?: string }).careerId === careerId);
 }
@@ -1907,14 +2120,213 @@ export function listResources(): (ResourceItem & { recordId: string })[] {
   return getRecordPayloads<ResourceItem>('resource');
 }
 
+/** 资料积分下载：下载方消耗 10 浪花，其中 20%（2 分）分成给上传者 */
+export const RESOURCE_DOWNLOAD_COST = 10;
+export const RESOURCE_UPLOADER_SHARE = 2;
+
 export function downloadResource(recordId: string): ActionResult {
-  mutate((db) => {
-    const rec = db.records.find((r) => r.id === recordId);
-    if (!rec) return;
-    const payload = rec.payload as { downloads?: number };
-    payload.downloads = (payload.downloads ?? 0) + 1;
+  if (isGuest()) return { ok: false, message: '登录后可用浪花积分下载真题笔记' };
+  const user = currentUser();
+  const db = readDb();
+  const rec = db.records.find((r) => r.id === recordId);
+  if (!rec) return { ok: false, message: '资料不存在' };
+  const payload = rec.payload as unknown as ResourceItem;
+  const isMine = payload.uploader === user.name;
+  if (!isMine && getPoints(user.id) < RESOURCE_DOWNLOAD_COST) {
+    return { ok: false, message: `下载需 ${RESOURCE_DOWNLOAD_COST} 浪花，当前积分不足` };
+  }
+  let sharedTo = '';
+  mutate((d) => {
+    const target = d.records.find((r) => r.id === recordId);
+    if (!target) return;
+    const p = target.payload as unknown as ResourceItem;
+    p.downloads = (p.downloads ?? 0) + 1;
+    if (isMine) return;
+    award(d, {
+      userId: user.id,
+      amount: -RESOURCE_DOWNLOAD_COST,
+      reason: `下载资料「${p.title}」`,
+      kind: 'activity',
+      refId: recordId,
+      campusId: user.homeCampusId,
+    });
+    const uploader = d.users.find((u) => u.name === p.uploader);
+    if (uploader && uploader.id !== user.id) {
+      award(d, {
+        userId: uploader.id,
+        amount: RESOURCE_UPLOADER_SHARE,
+        reason: `资料「${p.title}」被下载，20% 分成`,
+        kind: 'activity',
+        refId: recordId,
+      });
+      sharedTo = uploader.name;
+    }
   });
-  return { ok: true, message: '资料开始下载，祝你学习顺利' };
+  if (isMine) return { ok: true, message: '这是你上传的资料，可直接下载' };
+  return {
+    ok: true,
+    message: sharedTo
+      ? `已扣除 ${RESOURCE_DOWNLOAD_COST} 浪花，${RESOURCE_UPLOADER_SHARE} 分已分成给上传者 ${sharedTo}`
+      : `已扣除 ${RESOURCE_DOWNLOAD_COST} 浪花，资料开始下载`,
+  };
+}
+
+/* ------------------------------ 车辆 / 亲友入校报备 ------------------------------ */
+
+export function listGatePasses(campusId?: CampusId): (GatePass & { recordId: string })[] {
+  return getRecordPayloads<GatePass>('gate_pass')
+    .filter((p) => (campusId ? p.campusId === campusId : true))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function createGatePass(input: {
+  campusId: CampusId;
+  visitType: VisitType;
+  name: string;
+  plate?: string;
+  reason: string;
+  date: string;
+  slot: string;
+}): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可提交入校报备' };
+  if (!input.name.trim()) return { ok: false, message: '请填写访客姓名' };
+  if (input.visitType !== '亲友步行入校' && !input.plate?.trim()) {
+    return { ok: false, message: '车辆入校请填写车牌号' };
+  }
+  const user = currentUser();
+  const pass: GatePass = {
+    id: uid('gp'),
+    campusId: input.campusId,
+    visitType: input.visitType,
+    name: input.name.trim(),
+    plate: input.plate?.trim() || undefined,
+    reason: input.reason,
+    date: input.date,
+    slot: input.slot,
+    status: '待审批',
+    applicantId: user.id,
+    applicantName: user.name,
+    createdAt: new Date().toISOString(),
+  };
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'gate_pass',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: pass as unknown as Record<string, unknown>,
+      createdAt: pass.createdAt,
+    });
+  });
+  mirror('gate-pass', { passId: pass.id });
+  logger.info('gate', `入校报备提交 ${pass.id}`);
+  return { ok: true, message: '报备已提交，保卫处审批后会推送通行凭证' };
+}
+
+/** 后勤一键批准：写入凭证码并给学生推送红点通知 */
+export function approveGatePass(recordId: string): ActionResult {
+  const user = currentUser();
+  if (user.role !== 'staff') return { ok: false, message: '仅后勤服务端可审批入校报备' };
+  let result: ActionResult = { ok: false, message: '报备单不存在' };
+  mutate((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'gate_pass');
+    if (!rec) return;
+    const pass = rec.payload as unknown as GatePass;
+    if (pass.status === '已批准') {
+      result = { ok: false, message: '该报备已批准，凭证已发送给申请人' };
+      return;
+    }
+    pass.status = '已批准';
+    pass.code = `HP-${Date.now().toString().slice(-4)}${Array.from({ length: 2 }, () => '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[Math.floor(Math.random() * 36)]).join('')}`;
+    pass.note = `${CAMPUS_NAME[pass.campusId]} · 请向门岗出示凭证与本人证件`;
+    rec.payload = pass as unknown as Record<string, unknown>;
+    pushNotification(
+      db,
+      pass.applicantId,
+      '入校报备已批准',
+      `${pass.name}（${pass.visitType}）${pass.date} ${pass.slot}，凭证码 ${pass.code}。`,
+      'system',
+      pass.id,
+    );
+    result = { ok: true, message: `已批准 · 凭证码 ${pass.code}` };
+  });
+  if (result.ok) {
+    mirror('gate-pass-approve', { recordId });
+    logger.info('gate', `入校报备审批通过 ${recordId}`);
+  }
+  return result;
+}
+
+export function rejectGatePass(recordId: string, reason = '时段冲突，请调整来访时间'): ActionResult {
+  if (currentUser().role !== 'staff') return { ok: false, message: '仅后勤服务端可审批入校报备' };
+  let result: ActionResult = { ok: false, message: '报备单不存在' };
+  mutate((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'gate_pass');
+    if (!rec) return;
+    const pass = rec.payload as unknown as GatePass;
+    pass.status = '已驳回';
+    pass.note = reason;
+    rec.payload = pass as unknown as Record<string, unknown>;
+    pushNotification(db, pass.applicantId, '入校报备未通过', `${pass.name}：${reason}`, 'system', pass.id);
+    result = { ok: true, message: '已驳回并通知申请人' };
+  });
+  return result;
+}
+
+/** 待审批入校报备数量（后勤工作台角标） */
+export function pendingGatePassCount(campusId: CampusId): number {
+  return listGatePasses(campusId).filter((p) => p.status === '待审批').length;
+}
+
+/* ------------------------------ 班级群接龙 ------------------------------ */
+
+export interface ClassGroupCheckin {
+  id: string;
+  groupName: string;
+  title: string;
+  need: number;
+  confirmed: number;
+  deadline: string;
+  campusId: CampusId;
+}
+
+export function listClassGroups(campusId?: CampusId): (ClassGroupCheckin & { recordId: string })[] {
+  return getRecordPayloads<ClassGroupCheckin>('class_group')
+    .filter((g) => (campusId ? g.campusId === campusId : true))
+    .sort((a, b) => b.confirmed - a.confirmed);
+}
+
+/* ------------------------------ 历史模拟面试 ------------------------------ */
+
+export interface MockInterviewRecord {
+  company: string;
+  title: string;
+  industry: string;
+  score: number;
+  highlight: string;
+  advice: string;
+  createdAt: string;
+}
+
+export function saveMockInterview(input: Omit<MockInterviewRecord, 'createdAt'>): void {
+  const user = currentUser();
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'mock_interview',
+      campusId: user.homeCampusId,
+      userId: user.id,
+      payload: { ...input, createdAt: new Date().toISOString() } as unknown as Record<string, unknown>,
+      createdAt: new Date().toISOString(),
+    });
+  });
+  logger.info('academic', '模拟面试结果已保存');
+}
+
+export function listMockInterviews(): (MockInterviewRecord & { recordId: string })[] {
+  return getRecordPayloads<MockInterviewRecord>('mock_interview').sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
+  );
 }
 
 export function listAolan(): AolanReq[] {
@@ -1987,11 +2399,8 @@ export function redeemWelfare(itemId: string): ActionResult {
       payload: { itemId, title: item.title, points: item.points, status: '待核销', code: `SZZ-${Math.random().toString(36).slice(2, 8).toUpperCase()}` },
       createdAt: new Date().toISOString(),
     });
-    if (item.title.includes('海宝') && item.title.includes('河海蓝')) {
-      if (!d.skus.includes(1)) d.skus.push(1);
-    }
-    if (item.title.includes('海宝') && item.title.includes('校庆金')) {
-      if (!d.skus.includes(2)) d.skus.push(2);
+    if (item.effect === 'skin' && typeof item.skinId === 'number') {
+      if (!d.skus.includes(item.skinId)) d.skus.push(item.skinId);
     }
     pushNotification(d, user.id, '兑换成功', `「${item.title}」已发放，核销码见福利券包。`, 'welfare', itemId);
   });
@@ -2002,6 +2411,36 @@ export function redeemWelfare(itemId: string): ActionResult {
 
 export function listRedemptions() {
   return readDb().records.filter((r) => r.kind === 'welfare_redeem');
+}
+
+/** 免费打印券：可用张数（兑换后未核销） */
+export function countPrintCoupons(userId = currentUser().id): number {
+  return readDb().records.filter(
+    (r) =>
+      r.kind === 'welfare_redeem' &&
+      r.userId === userId &&
+      (r.payload as { status?: string }).status === '待核销' &&
+      String((r.payload as { title?: string }).title ?? '').includes('打印'),
+  ).length;
+}
+
+/** 云打印下单时核销一张免费打印券 */
+export function usePrintCoupon(userId = currentUser().id): boolean {
+  let used = false;
+  mutate((db) => {
+    const rec = db.records.find(
+      (r) =>
+        r.kind === 'welfare_redeem' &&
+        r.userId === userId &&
+        (r.payload as { status?: string }).status === '待核销' &&
+        String((r.payload as { title?: string }).title ?? '').includes('打印'),
+    );
+    if (!rec) return;
+    (rec.payload as { status?: string }).status = '已核销';
+    used = true;
+  });
+  if (used) logger.info('welfare', '免费打印券已核销');
+  return used;
 }
 
 export function listSkins(): number[] {

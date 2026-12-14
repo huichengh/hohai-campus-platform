@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Award,
   ChevronDown,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { BackHeader, Card, SectionHeader, Tag } from '../components/ui';
+import { GatePassCenter } from '../components/GatePassModule';
 import { useApp } from '../store/AppProvider';
 import { CAMPUS_NAME, cn } from '../shared/utils';
 import { createAolanReq, currentUser, listAolan } from '../services/dataService';
@@ -67,10 +68,12 @@ const GUIDES = [
 
 export function Aolan() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { rev, bump, toast } = useApp();
   const user = currentUser();
   const requests = useMemo(() => listAolan(), [rev]);
   const [openGuide, setOpenGuide] = useState<string | null>(null);
+  const autoGate = searchParams.get('gate') === '1';
 
   const apply = (type: string) => {
     const res = createAolanReq(type);
@@ -130,6 +133,14 @@ export function Aolan() {
             })}
           </div>
         </div>
+
+        <SectionHeader
+          className="mt-3"
+          title="入校报备"
+          subtitle="亲友 / 车辆临时入校 · 保卫处审批"
+          icon={<DoorOpen size={13} className="text-[#0A6CA8]" />}
+        />
+        <GatePassCenter autoOpen={autoGate} />
 
         <SectionHeader
           className="mt-3"

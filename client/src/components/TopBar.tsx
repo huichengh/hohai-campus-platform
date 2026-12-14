@@ -61,66 +61,72 @@ export function TopBar() {
 
   return (
     <header className="relative overflow-visible">
-      <div className="hohai-gradient px-4 pb-4 pt-3">
-        <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 text-center">
-          <div className="text-[12px] font-black tracking-[0.18em] text-white/95">水之子</div>
-          <div className="text-[6.5px] tracking-[0.24em] text-white/50">SHUIZHI ZI · 1915</div>
-        </div>
-        <div className="mb-3 flex items-center justify-between">
+      <div
+        className="hohai-gradient px-3 pb-4 pt-3"
+        style={{ paddingTop: 'calc(var(--app-safe-top) + 8px)' }}
+      >
+        <div className="mb-2.5 grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
           <button
             onClick={() => setCampusOpen(true)}
-            className="flex items-center gap-1.5 rounded-full bg-white/16 py-1.5 pl-2.5 pr-2 text-[13px] font-semibold text-white backdrop-blur active:scale-95"
+            className="flex shrink-0 items-center gap-1 justify-self-start whitespace-nowrap rounded-full bg-white/16 py-1.5 pl-2.5 pr-2 text-[12.5px] font-semibold text-white backdrop-blur active:scale-95 max-[380px]:pl-2 max-[380px]:pr-1.5 max-[380px]:text-[11.5px]"
           >
             <MapPin size={14} />
             {campus.name}
             <ChevronDown size={14} className="opacity-80" />
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="select-none justify-self-center px-1 text-center leading-none">
+            <div className="whitespace-nowrap text-[13px] font-black tracking-[0.14em] text-white">水之子</div>
+            <div className="mt-[3px] whitespace-nowrap text-[6.5px] tracking-[0.24em] text-white/55">SHUIZHIZI</div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 justify-self-end">
             <button
               onClick={() => navigate('/messages')}
-              className="relative flex h-8 w-8 items-center justify-center rounded-full bg-white/16 text-white active:scale-95"
+              className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/16 p-1.5 text-white active:scale-95"
               aria-label="消息"
             >
               <Bell size={16} />
               {unread > 0 && (
-                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[9px] font-bold text-white ring-2 ring-hohai-700">
+                <span className="pointer-events-none absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[9px] font-bold text-white ring-1 ring-hohai-700">
                   {unread > 99 ? '99+' : unread}
                 </span>
               )}
             </button>
             <button
               onClick={() => setPasscodeOpen(true)}
-              className="flex h-8 items-center gap-1 rounded-full bg-white px-2.5 text-[11px] font-bold text-hohai-700 active:scale-95"
+              className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white px-2 text-[11px] font-bold text-hohai-700 active:scale-95 max-[380px]:px-1.5 max-[380px]:text-[10px]"
             >
               <QrCode size={13} />
               刷码
-            </button>
-            <button
-              onClick={() => setAiOpen(true)}
-              className="flex h-8 items-center gap-1 rounded-full bg-gradient-to-r from-[#FFD98A] to-[#FFB74D] px-2.5 text-[11px] font-bold text-[#5A3600] shadow-[0_6px_16px_-8px_rgba(0,0,0,0.5)] active:scale-95"
-            >
-              <Sparkles size={13} />
-              AI百事通
             </button>
           </div>
         </div>
 
         <div className="relative">
-          <div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 shadow-[0_8px_24px_-16px_rgba(0,0,0,0.6)]">
+          <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-white px-3 py-2.5 shadow-[0_8px_24px_-16px_rgba(0,0,0,0.6)]">
             <Search size={15} className="shrink-0 text-ink-400" />
             <input
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索菜牌 / 余座 / 社团 / 福利，跨校区也能搜"
-              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink-800 placeholder:text-ink-300"
+              placeholder="搜菜牌 / 余座 / 社团 / 福利"
+              className="min-w-0 flex-1 bg-transparent pr-1 text-[12.5px] text-ink-800 placeholder:text-ink-300"
             />
             {query && (
               <button onClick={() => setQuery('')} className="text-ink-300">
                 <X size={14} />
               </button>
             )}
+            </div>
+            <button
+              onClick={() => setAiOpen(true)}
+              className="flex h-[38px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-[#FFD98A] to-[#FFB74D] px-2.5 text-[10.5px] font-bold text-[#5A3600] shadow-[0_6px_16px_-8px_rgba(0,0,0,0.5)] active:scale-95"
+            >
+              <Sparkles size={13} />
+              AI百事通
+            </button>
           </div>
 
           {query.trim() ? (
@@ -154,7 +160,7 @@ export function TopBar() {
               )}
             </div>
           ) : (
-            <div className="mt-2 flex items-center gap-1.5 overflow-x-auto hide-scrollbar">
+            <div className="mt-2 flex items-center gap-3 overflow-x-auto whitespace-nowrap no-scrollbar">
               {QUICK_SEARCHES.map((word) => (
                 <button
                   key={word}
@@ -162,7 +168,7 @@ export function TopBar() {
                     setQuery(word);
                     inputRef.current?.focus();
                   }}
-                  className="shrink-0 rounded-full bg-white/14 px-2.5 py-1 text-[10.5px] text-white/90 backdrop-blur active:scale-95"
+                  className="shrink-0 whitespace-nowrap rounded-full bg-white/14 px-2.5 py-1 text-[10.5px] text-white/90 backdrop-blur active:scale-95"
                 >
                   {word}
                 </button>

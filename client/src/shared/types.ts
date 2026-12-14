@@ -10,6 +10,27 @@ export type CrowdingLevel = 'free' | 'medium' | 'busy';
 export type DishStatus = 'fresh' | 'low' | 'soldout' | 'enough';
 export type DishCategory = 'meat' | 'veg' | 'staple' | 'soup';
 export type PostKind = 'treehole' | 'partner' | 'lostfound' | 'club' | 'share' | 'food';
+export type VisitType = '亲友步行入校' | '燃油车' | '新能源绿牌';
+export type GatePassStatus = '待审批' | '已批准' | '已驳回';
+
+/** 车辆 / 亲友入校报备（CampusRecord kind='gate_pass'，复用现有表） */
+export interface GatePass {
+  id: string;
+  campusId: CampusId;
+  visitType: VisitType;
+  name: string;
+  plate?: string;
+  reason: string;
+  date: string;
+  slot: string;
+  status: GatePassStatus;
+  code?: string;
+  note?: string;
+  applicantId: string;
+  applicantName: string;
+  createdAt: string;
+}
+
 export type RecordKind =
   | 'resource'
   | 'career'
@@ -26,6 +47,11 @@ export type RecordKind =
   | 'device_status'
   | 'iot_order'
   | 'study_checkin'
+  | 'kaoyan_checkin'
+  | 'audit_group'
+  | 'gate_pass'
+  | 'class_group'
+  | 'mock_interview'
   | 'notification';
 
 export interface User {
@@ -258,6 +284,14 @@ export interface PrivateAdvice {
   adopted: boolean;
 }
 
+export interface CourseGuide {
+  id: string;
+  content: string;
+  authorId: string;
+  authorName: string;
+  createdAt: string;
+}
+
 export interface Course {
   id: string;
   name: string;
@@ -271,7 +305,14 @@ export interface Course {
   styleTags: string[];
   fitTags: string[];
   aiGuide: string;
-  privateAdvice: PrivateAdvice[];
+  /** 匿名提建议：仅写入 feedbacksJson 供授课教师查看，不在公屏展示 */
+  feedbacksJson: PrivateAdvice[];
+  /** 中性教学风格光谱：practice = 实践占比（0-100），theory = 100 - practice */
+  styleSpectrum: { theory: number; practice: number };
+  /** 每周预计投入小时数 */
+  weeklyHours: number;
+  /** 学生提交的 AI 润色通关攻略 */
+  guides: CourseGuide[];
   heat: number;
   slotText: string;
 }
@@ -297,6 +338,9 @@ export interface WelfareItem {
   stock: number;
   description: string;
   tag: string;
+  /** 兑换后的实际权益：打印券可在宿舍生活 · 云打印直接核销；皮肤解锁海宝换装 */
+  effect?: 'print_coupon' | 'top_post' | 'skin';
+  skinId?: number;
 }
 
 export interface TimetableSlot {
@@ -331,8 +375,23 @@ export interface CareerItem {
   tags: string[];
   deadline: string;
   salary: string;
+  /** 河海行业分类：水利央国企 / 电网能源 / 基建交通 / 互联网AI / 选调 */
+  industry: CareerIndustry;
   seats?: number;
   joined?: boolean;
+}
+
+export type CareerIndustry = '水利央国企' | '电网能源' | '基建交通' | '互联网AI' | '选调';
+
+/** 校友内推面经（静态展示内容，不参与积分结算） */
+export interface AlumniReferral {
+  id: string;
+  name: string;
+  company: string;
+  industry: CareerIndustry;
+  year: string;
+  channel: string;
+  tips: string;
 }
 
 export interface ResourceItem {
