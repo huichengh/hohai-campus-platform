@@ -1,5 +1,33 @@
 # CHANGELOG
 
+## v2.0.0 · 2026-12-16
+
+### 安全加固（P0）
+- AI 网关来源收敛：`ai-gateway/worker.js`、`ai-gateway/gateway.mjs`、`server/src/index.ts` 移除 `*.traesite.cn` 泛域名通配，仅放行环境变量 `ALLOWED_ORIGINS`、正式站点 `https://37pms3s6i2haf6i4foa.traesite.cn` 与本地 `http://localhost` / `http://127.0.0.1`
+- `/api/ai/*` 强制 `Origin` 校验（Cloudflare Worker 与 Node 网关），缺失或不在白名单直接 `403 Forbidden`，响应头统一补充 `Vary: Origin`
+- `core.mjs` 输入防护对齐后端：`prompt <= 3000`、`system <= 1500`、单条历史 `content` 截断至 `1000` 字，越界抛出 `status = 400` 的参数错误
+- 网关错误码分层：无效 JSON / 参数越界返回 `400`、请求体超限返回 `413`、上游故障才返回 `502`，不再一律 `502`
+- 后端隐私：`/api/bootstrap` 的 `campusRecord.findMany` 补充 `where: { kind: { not: 'gate_pass' } }`；`/api/health` 移除 `logDir` 字段
+
+### 逻辑补齐（P1）
+- `handleMirror` 白名单内其余业务动作统一归档到 `prisma.campusRecord`（保留 `kind`、`campusId`、`userId`、`payload`），`carpool-*`、`gate-pass*`、`dorm-notice`、`repair-advance`、`aolan-*`、`class-*`、`study-*`、`career-join`、`job-apply`、`campus-notice` 等不再落入空 `default` 丢弃
+- `GET /api/iot/devices` 的 `device_status` 查询补充 `orderBy: { createdAt: 'asc' }`，保证最新状态稳定覆盖旧状态
+- `POST /api/iot/orders` 增加校验：拦截 `userId === 'guest'`、`amount` 必须为 `>= 0` 的有限数字、设备最新状态为 `maintain` 时返回 `409`
+- AI 超时与取消对齐：`worker.js` 透传 `request.signal`；`core.mjs` 与 `aiService.ts` 单次模型尝试超时收敛至 `11000ms`；OpenAI SDK 调用传入 `{ signal }`，`visionAI` 补齐可选 `signal`
+- `server/src/routes/ai.ts` 的 `/vision`、`/mock-interview` 对齐 `/chat`：绑定 `AbortController` 并监听 `res.on('close')` 透传 `signal`，区分 `ABORTED` 与 `QUEUE_FULL (503)`；`/vision` 限制 `prompt <= 2000`、`image <= 5_000_000`；`/mock-interview` 截断 `company / title / industry` 至 60 字、`qa` 最多 3 题且每项 500 字内，评估卡 `match` 归一为 0~100 整数、`highlight / advice` 空值回退兜底
+- `aiClient.ts`：`callDirect` / `callServer` 返回实际命中的 `model` 并透传给 `askAI`；`callDirect`、`askAI` 与 `postServerAi` 的 `catch` 优先判断取消信号，主动取消时立即终止，不再重试或误降级本地回答
+
+### 版本与门面（P2）
+- `APP_VERSION` 升级至 `2.0.0`，新增 2.0.0 正式版里程碑；`VERSION_HISTORY` 历史条目清除面向师生的内部技术词汇（`CampusRecord`、`静默镜像后端`、`后端端口统一 3001`、`Course.feedbacksJson`、`analyzeItem`、`HohaiPattern`、`sessionStorage Key`、`role=dialog / aria-modal`、`?tab=...`、`/staff-workbench`、`staff 角色` 等）
+- 根 / `client` / `server` / `ai-gateway` 四处 `package.json` 与 `server/src/index.ts` 的 `APP_VERSION` 统一为 `2.0.0`，`DB_SCHEMA_VERSION` 保持 `db-v10`
+- `README.md` 目录树补齐 `ai-gateway/`，版本节更新为 `2.0.0`；新增标准 MIT `LICENSE` 文件
+
+### 涉及文件
+- `ai-gateway/worker.js`、`ai-gateway/gateway.mjs`、`ai-gateway/core.mjs`、`ai-gateway/package.json`
+- `server/src/index.ts`、`server/src/routes/ai.ts`、`server/src/routes/iot.ts`、`server/src/services/aiService.ts`
+- `client/src/services/aiClient.ts`、`client/src/shared/version.ts`
+- `README.md`、`LICENSE`、`package.json`、`client/package.json`、`server/package.json`
+
 ## v1.9.3 · 2026-12-15
 
 ### 变更

@@ -87,6 +87,24 @@ export function extractJson(raw, fallback) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const PROMPT_LIMIT = 3000;
+const SYSTEM_LIMIT = 1500;
+const HISTORY_ITEM_LIMIT = 1000;
+
+/** 参数越界：带 status=400，网关据此区分参数错误与上游故障 */
+function invalidParam(message) {
+  const err = new Error(message);
+  err.status = 400;
+  err.code = 'INVALID_PARAM';
+  return err;
+}
+
+function abortError() {
+  const err = new Error('AI_ABORTED');
+  err.code = 'ABORTED';
+  return err;
+}
+
 async function complete(models, body, timeoutMs = 12000, signal) {
   const key = apiKey();
   if (!key) throw new Error('AI_API_KEY missing');
@@ -117,6 +135,8 @@ async function complete(models, body, timeoutMs = 12000, signal) {
         if (!text) throw new Error(message.reasoning_content ? 'reasoning-only completion' : 'empty completion');
         return { text, model };
       } catch (err) {
+        /* 主动取消：立即终止，禁止继续等待或换模型重试 */
+        if (signal?.aborted) throw abortError();
         lastError = err instanceof Error ? err.message : String(err);
         if (i === 0) await sleep(/429|rate|quota/i.test(lastError) ? 1200 : 300);
       } finally {
@@ -129,14 +149,22 @@ async function complete(models, body, timeoutMs = 12000, signal) {
 }
 
 export async function handleChat(prompt, system, history = [], signal) {
+  const question = String(prompt ?? '');
+  const systemText = String(system ?? '');
+  if (!question.trim()) throw invalidParam('prompt 不能为空');
+  if (question.length > PROMPT_LIMIT) throw invalidParam('prompt 不能超过 3000 字');
+  if (systemText.length > SYSTEM_LIMIT) throw invalidParam('system 不能超过 1500 字');
   const memory = (Array.isArray(history) ? history : [])
     .filter((m) => m && typeof m.content === 'string' && m.content.trim())
     .slice(-20)
-    .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+    .map((m) => ({
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: m.content.slice(0, HISTORY_ITEM_LIMIT),
+    }));
   const messages = [
-    ...(system ? [{ role: 'system', content: system }] : []),
+    ...(systemText ? [{ role: 'system', content: systemText }] : []),
     ...memory,
-    { role: 'user', content: prompt },
+    { role: 'user', content: question },
   ];
   return queue.run(async () => {
     const { text, model } = await complete(TEXT_MODELS, { messages, temperature: 0.65, max_tokens: 1200 }, 12000, signal);

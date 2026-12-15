@@ -17,6 +17,24 @@ function parseOrder(payload: string): IotOrder | null {
   }
 }
 
+/** 该设备最近一次状态切换：按时间倒序取首条命中，保证新状态稳定覆盖旧状态 */
+async function latestDeviceStatus(prisma: PrismaClient, deviceId: string): Promise<string> {
+  const records = await prisma.campusRecord.findMany({
+    where: { kind: 'device_status' },
+    orderBy: { createdAt: 'desc' },
+    take: 200,
+  });
+  for (const record of records) {
+    try {
+      const payload = JSON.parse(record.payload) as { deviceId?: string; status?: string };
+      if (payload.deviceId === deviceId && payload.status) return payload.status;
+    } catch {
+      /* 忽略损坏记录，继续向前回溯 */
+    }
+  }
+  return '';
+}
+
 export function createIotRouter(prisma: PrismaClient) {
   const router = Router();
   const adapter = getIotAdapter();
@@ -24,7 +42,10 @@ export function createIotRouter(prisma: PrismaClient) {
   router.get('/devices', async (_req, res) => {
     try {
       const devices = await adapter.listDevices();
-      const records = await prisma.campusRecord.findMany({ where: { kind: 'device_status' } });
+      const records = await prisma.campusRecord.findMany({
+        where: { kind: 'device_status' },
+        orderBy: { createdAt: 'asc' },
+      });
       const statusMap = new Map(
         records.map((r) => {
           try {
@@ -57,7 +78,22 @@ export function createIotRouter(prisma: PrismaClient) {
       res.status(400).json({ ok: false, error: 'campusId、deviceId、userId 不能为空' });
       return;
     }
+    if (body.userId === 'guest') {
+      res.status(403).json({ ok: false, error: '请先完成统一认证后再使用自助设备' });
+      return;
+    }
+    if (body.amount !== undefined) {
+      if (typeof body.amount !== 'number' || !Number.isFinite(body.amount) || body.amount < 0) {
+        res.status(400).json({ ok: false, error: 'amount 必须为不小于 0 的有效数字' });
+        return;
+      }
+    }
     try {
+      const deviceStatus = await latestDeviceStatus(prisma, body.deviceId);
+      if (deviceStatus === 'maintain') {
+        res.status(409).json({ ok: false, error: '设备维护中，请稍后再试' });
+        return;
+      }
       const order = await adapter.createOrder({
         campusId: body.campusId,
         deviceId: body.deviceId,

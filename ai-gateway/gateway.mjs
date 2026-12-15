@@ -32,6 +32,8 @@ const ALLOWED = (process.env.ALLOWED_ORIGINS || 'https://37pms3s6i2haf6i4foa.tra
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+/** 正式线上站点：仅精确放行该域名，不再按 traesite.cn 泛域名通配 */
+const OFFICIAL_ORIGINS = ['https://37pms3s6i2haf6i4foa.traesite.cn'];
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const LIMIT = 20;
 const WINDOW = 60_000;
@@ -39,10 +41,9 @@ const hits = new Map();
 
 function originAllowed(origin) {
   if (!origin) return false;
-  if (ALLOWED.includes(origin)) return true;
+  if (ALLOWED.includes(origin) || OFFICIAL_ORIGINS.includes(origin)) return true;
   try {
     const url = new URL(origin);
-    if (url.protocol === 'https:' && /(^|\.)traesite\.cn$/i.test(url.hostname)) return true;
     if (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')) return true;
   } catch {
     /* 非法 Origin 直接拒绝 */
@@ -103,7 +104,7 @@ function readBody(req, limit = 5_000_000) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > limit) {
-        reject(new Error('body too large'));
+        reject(Object.assign(new Error('body too large'), { code: 'BODY_TOO_LARGE' }));
         req.destroy();
         return;
       }
@@ -112,8 +113,8 @@ function readBody(req, limit = 5_000_000) {
     req.on('end', () => {
       try {
         resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch (err) {
-        reject(err);
+      } catch {
+        reject(Object.assign(new Error('invalid json'), { code: 'INVALID_JSON' }));
       }
     });
     req.on('error', reject);
@@ -134,6 +135,11 @@ export async function handleRequest(req, res) {
   }
   if (!url.pathname.startsWith('/api/ai/')) {
     send(res, 404, { error: 'not found' }, origin);
+    return;
+  }
+  /* AI 接口强制来源校验：缺失 Origin 或不在白名单一律 403，杜绝跨站盗用额度 */
+  if (!originAllowed(origin)) {
+    send(res, 403, { error: 'forbidden origin' }, origin);
     return;
   }
   const ip = clientIp(req);
@@ -171,6 +177,15 @@ export async function handleRequest(req, res) {
     if (code === 'ABORTED') return;
     if (code === 'QUEUE_FULL') {
       send(res, 503, { error: 'AI busy, please retry later', code: 'QUEUE_FULL' }, origin);
+      return;
+    }
+    /* 请求体超限 413、JSON 或参数非法 400，其余才归为上游 502 */
+    if (code === 'BODY_TOO_LARGE') {
+      send(res, 413, { error: 'body too large' }, origin);
+      return;
+    }
+    if (code === 'INVALID_JSON' || (err && typeof err === 'object' && err.status === 400)) {
+      send(res, 400, { error: err instanceof Error ? err.message : 'invalid request' }, origin);
       return;
     }
     send(res, 502, { error: err instanceof Error ? err.message : 'AI failed' }, origin);

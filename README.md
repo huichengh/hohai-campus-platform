@@ -28,6 +28,11 @@ server/src
   index.ts      REST + 健康检查 + 镜像写入
   routes/       ai.ts（/api/ai/*）、iot.ts（/api/iot/*）
   services/     aiService.ts（串行队列 / 重试 / 备用模型）、iotAdapter.ts（厂商网关适配）
+ai-gateway/
+  worker.js     Cloudflare Workers 入口（Origin 白名单 + 每 IP 限流）
+  gateway.mjs   Node 20 入口（本地 / Vercel，零依赖）
+  api/gateway.mjs  Vercel Node Function 适配
+  core.mjs      模型回退、串行队列与输入上限校验
 ```
 
 ## 3. 三端演示账号（「我的」C 位一键直登）
@@ -128,5 +133,6 @@ npm run build            # 产出 client/dist
 
 ## 9. 版本
 
-- 应用版本：`1.9.1`（构建 2026.12.15，数据 schema `db-v10`）
+- 应用版本：`2.0.0`（构建 2026.12.16，数据 schema `db-v10`）
 - 版本号与更新日志统一维护在 [version.ts](client/src/shared/version.ts) 与 [server/src/index.ts](server/src/index.ts)
+- 开源许可：MIT，详见 [LICENSE](LICENSE)

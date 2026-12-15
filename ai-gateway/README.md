@@ -22,4 +22,4 @@ node gateway.mjs       # 默认 http://localhost:8000
 - `POST /api/ai/mock-interview`：`{ action: 'questions' | 'evaluate', ... }`
 - `GET /healthz`：健康检查
 
-内置每 IP 每分钟 20 次限流、CORS 白名单（同时允许 `*.traesite.cn` 与任意端口 `localhost` / `127.0.0.1`）、文本 `glm-4-flash → glm-4.7-flash → glm-z1-flash` 与视觉 `glm-4v-flash → glm-4.6v-flash` 免费模型降级。
+内置每 IP 每分钟 20 次限流、Origin 白名单（仅放行 `ALLOWED_ORIGINS`、正式站点与任意端口 `localhost` / `127.0.0.1`；`/api/ai/*` 缺失或非法 Origin 直接 `403` 并返回 `Vary: Origin`）、文本 `glm-4-flash → glm-4.7-flash → glm-z1-flash` 与视觉 `glm-4v-flash → glm-4.6v-flash` 免费模型降级。

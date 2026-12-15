@@ -1,6 +1,6 @@
 {
   "name": "shuizhizi-server",
-  "version": "1.9.3",
+  "version": "2.0.0",
   "private": true,
   "description": "水之子（Howave）后端 · Express + Prisma/SQLite + 智谱 BigModel",
   "scripts": {

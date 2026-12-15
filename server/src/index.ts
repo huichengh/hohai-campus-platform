@@ -6,16 +6,19 @@ import path from 'node:path';
 import type { ErrorRequestHandler } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { queueSize } from './services/aiService';
-import { log, logDir, requestLogger } from './lib/logger';
+import { log, requestLogger } from './lib/logger';
 import { createIotRouter } from './routes/iot';
 import { createAiRouter } from './routes/ai';
 import { CAMPUS_META } from './shared/campusGeoConfig';
 
-const APP_VERSION = '1.9.3';
-const APP_BUILD = '2026.12.15';
+const APP_VERSION = '2.0.0';
+const APP_BUILD = '2026.12.16';
 const PORT = Number(process.env.PORT || 3001);
 const prisma = new PrismaClient();
 const startedAt = Date.now();
+
+/** 正式线上站点：仅精确放行该域名，不再按 traesite.cn 泛域名通配 */
+const OFFICIAL_ORIGINS = ['https://37pms3s6i2haf6i4foa.traesite.cn'];
 
 const app = express();
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '')
@@ -25,10 +28,9 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '')
 
 function originAllowed(origin?: string): boolean {
   if (!origin) return true;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  if (ALLOWED_ORIGINS.includes(origin) || OFFICIAL_ORIGINS.includes(origin)) return true;
   try {
     const url = new URL(origin);
-    if (url.protocol === 'https:' && /(^|\.)traesite\.cn$/i.test(url.hostname)) return true;
     if (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')) return true;
   } catch {
     /* 非法 Origin 直接拒绝 */
@@ -70,7 +72,6 @@ app.get('/api/health', async (_req, res) => {
       aiConfigured: Boolean(process.env.AI_API_KEY),
       aiModel: process.env.AI_TEXT_MODEL || 'glm-4-flash',
       aiQueue: queueSize(),
-      logDir: logDir(),
       now: new Date().toISOString(),
     });
   } catch (err) {
@@ -87,6 +88,15 @@ app.get('/api/version', (_req, res) => {
     schema: 'db-v10',
     engine: 'Express · Prisma 6 · SQLite · 智谱 BigModel',
     history: [
+      {
+        version: '2.0.0',
+        date: '2026-12-16',
+        highlights: [
+          '正式版安全加固：AI 接口强制来源校验与请求体上限，跨站盗用与超长请求一律拦截；单次模型超时收敛，主动取消立即生效',
+          '服务端隐私加固：入校报备等敏感记录不再出现在公开记录接口与首屏预加载中，健康检查不再暴露本机路径',
+          '拼车、出入校、班级群、宿舍公告、自习打卡与校招投递等操作统一云端归档；自助设备下单拦截游客与维护中设备',
+        ],
+      },
       {
         version: '1.9.3',
         date: '2026-12-15',
@@ -281,7 +291,12 @@ app.get('/api/bootstrap', async (_req, res) => {
       prisma.canteen.findMany({ orderBy: { name: 'asc' } }),
       prisma.dailyDish.findMany({ orderBy: { heat: 'desc' } }),
       prisma.communityPost.findMany({ orderBy: { createdAt: 'desc' }, take: 30 }),
-      prisma.campusRecord.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
+      /* 入校报备含访客姓名 / 车牌 / 凭证码，首屏预加载与 /api/records 一样脱敏过滤 */
+      prisma.campusRecord.findMany({
+        where: { kind: { not: 'gate_pass' } },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }),
     ]);
     res.json({ ok: true, campus: CAMPUS_META, users, canteens, dishes, posts, records });
   } catch (err) {
@@ -420,6 +435,31 @@ const MIRROR_ACTIONS = new Set([
   'stamp-light',
   'reset',
 ]);
+
+/** 镜像动作 → 归档类型：无独立表结构的业务动作统一落到 CampusRecord */
+const MIRROR_RECORD_KINDS: Record<string, string> = {
+  'carpool-create': 'carpool',
+  'carpool-join': 'carpool',
+  'carpool-cancel': 'carpool',
+  'gate-pass': 'gate_pass',
+  'gate-pass-approve': 'gate_pass',
+  'dorm-notice': 'dorm_notice',
+  'repair-advance': 'repair',
+  'aolan-room': 'aolan_room',
+  'aolan-form': 'aolan_form',
+  'aolan-review': 'aolan_review',
+  'class-group-confirm': 'class_group',
+  'class-notice': 'class_notice',
+  'class-vote-create': 'class_vote',
+  'class-relay-create': 'class_relay',
+  'class-file-upload': 'class_file',
+  'study-checkin': 'study_checkin',
+  'study-calibrate': 'study_calibrate',
+  'study-focus': 'study_focus',
+  'career-join': 'career_join',
+  'job-apply': 'job_apply',
+  'campus-notice': 'campus_notice',
+};
 
 async function handleMirror(action: string, payload: Record<string, unknown>) {
   switch (action) {
@@ -579,7 +619,16 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
       break;
     }
     default: {
-      /* 白名单内暂无落库语义的 action 直接忽略，不再乱写 notification 表 */
+      /* 其余白名单动作（拼车 / 出入校 / 班级群 / 宿舍公告 / 自习 / 校招等）统一归档，不再静默丢弃 */
+      const kind = MIRROR_RECORD_KINDS[action] ?? action.replace(/-/g, '_');
+      await prisma.campusRecord.create({
+        data: {
+          kind,
+          campusId: str(payload.campusId) || null,
+          userId: str(payload.userId) || null,
+          payload: JSON.stringify(payload),
+        },
+      });
       break;
     }
   }

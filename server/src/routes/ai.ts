@@ -76,16 +76,37 @@ export function createAiRouter(): Router {
       res.status(400).json({ ok: false, error: 'prompt 与 image 均不能为空' });
       return;
     }
+    if (prompt.length > 2000) {
+      res.status(400).json({ ok: false, error: 'prompt 不能超过 2000 字' });
+      return;
+    }
+    if (image.length > 5_000_000) {
+      res.status(400).json({ ok: false, error: '图片数据过大，请压缩后重试' });
+      return;
+    }
     if (!aiStatus().configured) {
       res.status(503).json({ ok: false, error: 'AI_API_KEY 未配置，请前端使用本地识别', fallback: 'local' });
       return;
     }
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
     try {
-      const result = await visionAI(prompt, image);
+      const result = await visionAI(prompt, image, controller.signal);
       res.json({ ok: true, text: result.text, model: result.model, json: parseAIJson<Record<string, unknown>>(result.text, {}) });
     } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'ABORTED') return;
+      if (code === 'QUEUE_FULL') {
+        res.status(503).json({ ok: false, error: 'AI 服务繁忙，请稍后重试', fallback: 'local' });
+        return;
+      }
       log('error', 'ai', '视觉模型调用最终失败', String(err));
       res.status(502).json({ ok: false, error: '视觉服务暂不可用，请回退本地识别', fallback: 'local' });
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -98,34 +119,67 @@ export function createAiRouter(): Router {
       industry?: unknown;
       qa?: unknown;
     };
+    const company = str(body.company, '校园招聘企业').slice(0, 60);
+    const title = str(body.title, '校招岗位').slice(0, 60);
+    const industry = str(body.industry, '水利央国企').slice(0, 60);
     if (!aiStatus().configured) {
       res.status(503).json({ ok: false, error: 'AI_API_KEY 未配置，请使用本地面试引擎', fallback: 'local' });
       return;
     }
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onClose);
     try {
       if (str(body.action) === 'questions') {
-        const prompt = `你是河海大学校招面试官。请为「${str(body.company, '校园招聘企业')}」的「${str(body.title, '校招岗位')}」岗位（行业：${str(body.industry, '水利央国企')}）出 3 道高频面试真题，并给出每题 40 字内的参考回答。严格输出 JSON：{"questions":[{"q":"题目","reference":"参考回答"}]}，不要输出其他内容。`;
-        const result = await chatAI({ prompt, temperature: 0.5, maxTokens: 600 });
+        const prompt = `你是河海大学校招面试官。请为「${company}」的「${title}」岗位（行业：${industry}）出 3 道高频面试真题，并给出每题 40 字内的参考回答。严格输出 JSON：{"questions":[{"q":"题目","reference":"参考回答"}]}，不要输出其他内容。`;
+        const result = await chatAI({ prompt, temperature: 0.5, maxTokens: 600, signal: controller.signal });
         res.json({ ok: true, questions: parseAIJson<{ questions?: unknown[] }>(result.text, { questions: [] }).questions ?? [] });
         return;
       }
       const qa = Array.isArray(body.qa)
-        ? (body.qa as { q?: unknown; a?: unknown }[]).map((item) => ({ q: str(item.q), a: str(item.a) }))
+        ? (body.qa as { q?: unknown; a?: unknown }[])
+            .slice(0, 3)
+            .map((item) => ({ q: str(item.q).slice(0, 500), a: str(item.a).slice(0, 500) }))
         : [];
       if (!qa.length) {
         res.status(400).json({ ok: false, error: 'qa 不能为空' });
         return;
       }
-      const prompt = `你是河海大学校招面试官。岗位：${str(body.company)} · ${str(body.title)}（${str(body.industry)}）。候选人回答：
+      const prompt = `你是河海大学校招面试官。岗位：${company} · ${title}（${industry}）。候选人回答：
 ${qa.map((item, i) => `${i + 1}. ${item.q}\n回答：${item.a || '（未回答）'}`).join('\n')}
 请严格输出 JSON：{"match":0-100,"highlight":"一条回答亮点(30字内)","advice":"一条针对性改进建议(40字内)"}，不要输出其他内容。`;
-      const result = await chatAI({ prompt, temperature: 0.3, maxTokens: 300 });
+      const result = await chatAI({ prompt, temperature: 0.3, maxTokens: 300, signal: controller.signal });
       const fallback = { match: 70, highlight: '表达完整，能结合专业背景作答', advice: '补充可量化的项目结果会更有说服力' };
-      const evaluation = parseAIJson<typeof fallback>(result.text, fallback);
-      res.json({ ok: true, evaluation: { ...fallback, ...evaluation } });
+      const parsed = parseAIJson<{ match?: unknown; highlight?: unknown; advice?: unknown }>(result.text, {});
+      /* 严格清洗评估卡：match 取 0~100 整数，highlight / advice 非空才采用，防止空值覆盖兜底 */
+      const evaluation = {
+        match:
+          typeof parsed.match === 'number' && Number.isFinite(parsed.match)
+            ? Math.max(0, Math.min(100, Math.round(parsed.match)))
+            : fallback.match,
+        highlight:
+          typeof parsed.highlight === 'string' && parsed.highlight.trim()
+            ? parsed.highlight.trim().slice(0, 60)
+            : fallback.highlight,
+        advice:
+          typeof parsed.advice === 'string' && parsed.advice.trim()
+            ? parsed.advice.trim().slice(0, 80)
+            : fallback.advice,
+      };
+      res.json({ ok: true, evaluation });
     } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'ABORTED') return;
+      if (code === 'QUEUE_FULL') {
+        res.status(503).json({ ok: false, error: 'AI 服务繁忙，请稍后重试', fallback: 'local' });
+        return;
+      }
       log('error', 'ai', '模拟面试调用失败', String(err));
       res.status(502).json({ ok: false, error: '模拟面试暂不可用，请回退本地引擎', fallback: 'local' });
+    } finally {
+      res.off('close', onClose);
     }
   });
 

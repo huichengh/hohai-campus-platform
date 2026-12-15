@@ -1,7 +1,7 @@
 {
   "name": "howave-ai-gateway",
   "private": true,
-  "version": "1.9.0",
+  "version": "2.0.0",
   "type": "module",
   "description": "水之子 Howave 无密 AI 网关：免费多模型降级 + CORS 白名单 + 每 IP 限流",
   "scripts": {

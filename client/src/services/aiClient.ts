@@ -99,7 +99,12 @@ export interface ChatResult {
   model: string;
 }
 
-async function callDirect(prompt: string, key: string, history: AiMessage[] = [], external?: AbortSignal): Promise<string> {
+async function callDirect(
+  prompt: string,
+  key: string,
+  history: AiMessage[] = [],
+  external?: AbortSignal,
+): Promise<{ text: string; model: string }> {
   let lastError = '';
   for (const model of AI_TEXT_MODELS) {
     const ctrl = new AbortController();
@@ -133,8 +138,10 @@ async function callDirect(prompt: string, key: string, history: AiMessage[] = []
       const text = sanitizeAiText(message?.content ?? '');
       // 推理模型只返回 reasoning_content 时直接换下一个模型，避免空答
       if (!text) throw new Error(message?.reasoning_content ? 'reasoning-only' : 'AI 返回为空');
-      return text;
+      return { text, model };
     } catch (err) {
+      /* 主动取消：立即终止，禁止继续换模型或降级 */
+      if (external?.aborted) throw err;
       lastError = err instanceof Error ? err.message : String(err);
     } finally {
       clearTimeout(timer);
@@ -210,18 +217,29 @@ async function postServerAi<T>(path: string, body: unknown, timeoutMs = 28000, e
   try {
     return await attempt(AI_API_BASE);
   } catch (err) {
-    if (AI_GATEWAY && getConnectionMode() === 'online' && !external?.aborted) {
+    /* 主动取消：立即终止，不再回退同源后端 */
+    if (external?.aborted) throw err;
+    if (AI_GATEWAY && getConnectionMode() === 'online') {
       return attempt('/api/ai');
     }
     throw err;
   }
 }
 
-async function callServer(prompt: string, history: AiMessage[] = [], external?: AbortSignal): Promise<string> {
-  const data = await postServerAi<{ text?: string }>('/chat', { prompt, system: SYSTEM_PROMPT, history }, 28000, external);
+async function callServer(
+  prompt: string,
+  history: AiMessage[] = [],
+  external?: AbortSignal,
+): Promise<{ text: string; model: string }> {
+  const data = await postServerAi<{ text?: string; model?: string }>(
+    '/chat',
+    { prompt, system: SYSTEM_PROMPT, history },
+    28000,
+    external,
+  );
   const text = sanitizeAiText(data.text ?? '');
   if (!text) throw new Error('服务端 AI 返回为空');
-  return text;
+  return { text, model: data.model || AI_TEXT_MODEL };
 }
 
 async function callServerVision(prompt: string, image: string): Promise<string> {
@@ -263,20 +281,22 @@ export async function askAI(question: string, history: AiMessage[] = [], signal?
   const key = getTempKey();
   if (key) {
     try {
-      const text = await callDirect(contextual, key, memory, signal);
-      return { text, source: 'cloud-direct', model: AI_TEXT_MODEL };
-    } catch {
-      /* 直连失败继续降级 */
+      const result = await callDirect(contextual, key, memory, signal);
+      return { text: result.text, source: 'cloud-direct', model: result.model };
+    } catch (err) {
+      /* 主动取消：立即终止，禁止继续降级或输出本地回答 */
+      if (signal?.aborted) throw err;
     }
   }
   if (aiCloudReady()) {
     try {
-      const text = await callServer(contextual, memory, signal);
-      return { text, source: 'cloud-server', model: AI_TEXT_MODEL };
-    } catch {
-      /* 降级到本地 */
+      const result = await callServer(contextual, memory, signal);
+      return { text: result.text, source: 'cloud-server', model: result.model };
+    } catch (err) {
+      if (signal?.aborted) throw err;
     }
   }
+  if (signal?.aborted) throw new Error('AI 请求已取消');
   return { text: localAnswer(question), source: 'local', model: 'on-campus-engine' };
 }
 
@@ -401,7 +421,7 @@ export async function polishText(
   const key = getTempKey();
   if (key) {
     try {
-      const text = await callDirect(prompt, key);
+      const { text } = await callDirect(prompt, key);
       return { text, source: 'cloud-direct', tip: SCENE_TIP[scene] };
     } catch {
       /* ignore */
@@ -409,7 +429,7 @@ export async function polishText(
   }
   if (aiCloudReady()) {
     try {
-      const text = await callServer(prompt);
+      const { text } = await callServer(prompt);
       return { text, source: 'cloud-server', tip: SCENE_TIP[scene] };
     } catch {
       /* ignore */
@@ -737,7 +757,7 @@ export async function fetchMockInterviewQuestions(
   const key = getTempKey();
   if (key) {
     try {
-      const text = await callDirect(prompt, key);
+      const { text } = await callDirect(prompt, key);
       const parsed = extractJson<{ questions?: unknown }>(text, {});
       const questions = normalizeQuestions(parsed.questions);
       if (questions.length) return { questions, source: 'cloud-direct' };
@@ -784,7 +804,7 @@ ${qa.map((item, i) => `${i + 1}. ${item.q}\n回答：${item.a || '（未回答�
   const key = getTempKey();
   if (key) {
     try {
-      const text = await callDirect(prompt, key);
+      const { text } = await callDirect(prompt, key);
       const parsed = extractJson<Partial<MockEvaluation>>(text, {});
       if (typeof parsed.match === 'number' && parsed.highlight && parsed.advice) {
         return {

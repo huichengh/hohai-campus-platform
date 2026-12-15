@@ -147,7 +147,7 @@ export async function chatAI(input: ChatInput): Promise<ChatOutcome> {
     .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }));
 
   return queue.run(async () => {
-    const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 30000, maxRetries: 0 });
+    const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 11000, maxRetries: 0 });
     // 优先使用环境变量配置的模型，未配置时默认 glm-4-flash
     const models = modelChain([c.textModel, c.fallbackModel, 'glm-4-flash', 'glm-4.7-flash', 'glm-z1-flash']);
     let attempts = 0;
@@ -158,16 +158,19 @@ export async function chatAI(input: ChatInput): Promise<ChatOutcome> {
         if (input.signal?.aborted) throw Object.assign(new Error('AI_ABORTED'), { code: 'ABORTED' });
         attempts += 1;
         try {
-          const res = await client.chat.completions.create({
-            model,
-            messages: [
-              ...(input.system ? [{ role: 'system' as const, content: input.system }] : []),
-              ...history,
-              { role: 'user' as const, content: input.prompt },
-            ],
-            temperature: input.temperature ?? 0.65,
-            max_tokens: input.maxTokens ?? 1200,
-          });
+          const res = await client.chat.completions.create(
+            {
+              model,
+              messages: [
+                ...(input.system ? [{ role: 'system' as const, content: input.system }] : []),
+                ...history,
+                { role: 'user' as const, content: input.prompt },
+              ],
+              temperature: input.temperature ?? 0.65,
+              max_tokens: input.maxTokens ?? 1200,
+            },
+            { signal: input.signal },
+          );
           const message = res.choices[0]?.message as
             | { content?: string | null; reasoning_content?: string }
             | undefined;
@@ -177,6 +180,8 @@ export async function chatAI(input: ChatInput): Promise<ChatOutcome> {
           log('info', 'ai', `模型 ${model} 调用成功`, { attempts });
           return { text, model, fallback: model !== c.textModel, attempts };
         } catch (err) {
+          /* 主动取消：立即终止，禁止继续等待重试或换模型 */
+          if (input.signal?.aborted) throw Object.assign(new Error('AI_ABORTED'), { code: 'ABORTED' });
           lastError = err instanceof Error ? err.message : String(err);
           log('warn', 'ai', `模型 ${model} 第 ${i + 1} 次失败：${lastError}`);
           await sleep(isRateLimited(err) ? 1200 * (i + 1) : 400 * (i + 1));
@@ -194,38 +199,44 @@ export interface VisionOutcome {
 }
 
 /** 看图：支持压缩后的 Base64 data URL，进入同一串行队列 */
-export async function visionAI(prompt: string, imageDataUrl: string): Promise<VisionOutcome> {
+export async function visionAI(prompt: string, imageDataUrl: string, signal?: AbortSignal): Promise<VisionOutcome> {
   const c = config();
   if (!c.apiKey) throw new Error('AI_API_KEY 未配置');
   const url = imageDataUrl.startsWith('data:') ? imageDataUrl : `data:image/jpeg;base64,${imageDataUrl}`;
 
   return queue.run(async () => {
-    const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 30000, maxRetries: 0 });
+    const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 11000, maxRetries: 0 });
     const models = modelChain([c.visionModel, 'glm-4.6v-flash', 'glm-4v-flash']);
     let attempts = 0;
     let lastError = '';
     for (const model of models) {
       for (let i = 0; i < 2; i += 1) {
+        if (signal?.aborted) throw Object.assign(new Error('AI_ABORTED'), { code: 'ABORTED' });
         attempts += 1;
         try {
-          const res = await client.chat.completions.create({
-            model,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: prompt },
-                  { type: 'image_url', image_url: { url } },
-                ],
-              },
-            ],
-            temperature: 0.2,
-            max_tokens: 500,
-          });
+          const res = await client.chat.completions.create(
+            {
+              model,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: prompt },
+                    { type: 'image_url', image_url: { url } },
+                  ],
+                },
+              ],
+              temperature: 0.2,
+              max_tokens: 500,
+            },
+            { signal },
+          );
           const text = sanitizeAiText(res.choices[0]?.message?.content ?? '');
           if (!text) throw new Error('empty vision completion');
           return { text, model, attempts };
         } catch (err) {
+          /* 主动取消：立即终止，禁止继续等待重试或换模型 */
+          if (signal?.aborted) throw Object.assign(new Error('AI_ABORTED'), { code: 'ABORTED' });
           lastError = err instanceof Error ? err.message : String(err);
           log('warn', 'ai', `视觉模型 ${model} 第 ${i + 1} 次失败：${lastError}`);
           await sleep(isRateLimited(err) ? 1200 * (i + 1) : 400 * (i + 1));
@@ -233,5 +244,5 @@ export async function visionAI(prompt: string, imageDataUrl: string): Promise<Vi
       }
     }
     throw new Error(`视觉模型调用失败：${lastError}`);
-  });
+  }, signal);
 }
