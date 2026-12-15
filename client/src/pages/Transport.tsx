@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   BusFront,
-  Clock,
-  Contact,
+  CalendarDays,
   MapPin,
   Plus,
   RefreshCw,
@@ -11,43 +11,24 @@ import {
   ShieldAlert,
   Timer,
   Users,
-  Wallet,
 } from 'lucide-react';
-import {
-  BackHeader,
-  Card,
-  Field,
-  PrimaryButton,
-  Segmented,
-  Sheet,
-  Tag,
-  inputClass,
-} from '../components/ui';
+import { BackHeader, Card, Segmented, Tag, inputClass } from '../components/ui';
 import { useApp } from '../store/AppProvider';
 import { CAMPUS_TABS } from '../shared/constants';
 import { amapNavUrl } from '../shared/campusGeoConfig';
-import { CAMPUS_NAME, cn } from '../shared/utils';
+import { CAMPUS_NAME, CAMPUS_SHORT, cn, localToday } from '../shared/utils';
 import { getBusRoutes } from '../shared/liveData';
-import { addRecord, getRawDb, getRecordPayloads, joinCarpool } from '../services/dataService';
+import {
+  cancelCarpool,
+  carpoolDepartureMs,
+  isGuest,
+  joinCarpool,
+  listCarpools,
+  publishCarpool,
+} from '../services/dataService';
+import type { CarpoolRecord } from '../services/dataService';
 import { nearbyPoiDistances } from '../services/aiClient';
 import type { CampusId } from '../shared/types';
-
-interface CarpoolItem {
-  route: string;
-  time: string;
-  seats: number;
-  price: number;
-  contact: string;
-  recordId: string;
-  occupants?: string[];
-  campusId?: CampusId;
-}
-
-const HALLS = [
-  { key: 'njh', label: '南京南站', keyword: '南京南站', from: '江宁 → 南京南站' },
-  { key: 'lkou', label: '禄口机场', keyword: '禄口机场', from: '江宁 → 禄口机场' },
-  { key: 'cz', label: '常州校区', keyword: '常州', from: '江宁 → 常州校区' },
-];
 
 const TAG_STYLE: Record<string, { color: string; bg: string }> = {
   跨校区: { color: '#004B97', bg: '#EAF3FB' },
@@ -57,54 +38,112 @@ const TAG_STYLE: Record<string, { color: string; bg: string }> = {
   高铁: { color: '#5B21B6', bg: '#F5F3FF' },
 };
 
-const emptyForm = { route: '', time: '', seats: '3', price: '15', contact: '' };
+/** 目的地快填胶囊 */
+const QUICK_TO = ['南京南站', '禄口机场', '西康路校区', '常州校区'];
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+function isoDate(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 默认出发时间：当前日期 + 1 小时后的整点 */
+function defaultDeparture(): { date: string; time: string } {
+  const next = new Date(Date.now() + 60 * 60 * 1000);
+  return { date: isoDate(next), time: `${pad(next.getHours())}:00` };
+}
+
+function blankForm() {
+  const { date, time } = defaultDeparture();
+  return { from: '', to: '', date, time, seats: 2, note: '' };
+}
+
+/** 出发时间展示：M月D日 HH:mm */
+function departureLabel(item: CarpoolRecord): string {
+  const ms = carpoolDepartureMs(item);
+  if (ms === null) return item.time ?? '时间待定';
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export function Transport() {
   const navigate = useNavigate();
   const { campusId, rev, bump, switchCampus, toast, user } = useApp();
 
-  const [offset, setOffset] = useState(0);
-  const [publishOpen, setPublishOpen] = useState(false);
-  const [form, setForm] = useState(emptyForm);
-  const [hall, setHall] = useState('njh');
+  const [form, setForm] = useState(() => ({ ...blankForm(), from: CAMPUS_NAME[campusId] }));
+  const [carpoolCampus, setCarpoolCampus] = useState<'all' | CampusId>('all');
+  const fromRef = useRef<HTMLInputElement>(null);
+  /* 真实时钟心跳：校巴倒计时每秒按当前时间重算，不再使用假 offset */
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
-  const routes = useMemo(() => getBusRoutes(campusId), [rev, campusId]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    const refreshTimer = window.setInterval(() => setNowTick(Date.now()), 30000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(refreshTimer);
+    };
+  }, []);
+
+  /* 切换浏览校区时，出发地默认跟随常驻校区名称 */
+  useEffect(() => {
+    setForm((f) => ({ ...f, from: CAMPUS_NAME[campusId] }));
+  }, [campusId]);
+
+  const minuteKey = Math.floor(nowTick / 60000);
+  const routes = useMemo(() => getBusRoutes(campusId), [rev, campusId, minuteKey]);
   const poiDistances = useMemo(() => nearbyPoiDistances(campusId).slice(0, 3), [campusId]);
+  const carpools = useMemo(() => listCarpools(), [rev]);
+  /* 默认展示三校区全部拼车单，筛选胶囊仅做轻量校区区分 */
+  const visibleCarpools = carpoolCampus === 'all' ? carpools : carpools.filter((c) => c.campusId === carpoolCampus);
 
-  const allCarpools = useMemo(() => {
-    const all = getRecordPayloads<CarpoolItem>('carpool');
-    const campusOf = new Map(getRawDb().records.map((r) => [r.id, r.campusId] as [string, CampusId | undefined]));
-    return all.map((c) => ({ ...c, campusId: campusOf.get(c.recordId) }));
-  }, [rev]);
-  const carpools = allCarpools.filter((c) => c.campusId === campusId);
-  const hallMeta = HALLS.find((h) => h.key === hall) ?? HALLS[0];
-  const hallCarpools = allCarpools.filter((c) => (c.route ?? '').includes(hallMeta.keyword));
-
-  const minutesOf = (nextMinutes: number) => Math.max(1, nextMinutes - offset);
+  /* 以真实分钟起点 + 班次间隔计算剩余秒数，随真实时钟递减 */
+  const secondsOf = (nextMinutes: number) => {
+    const minuteStart = Math.floor(nowTick / 60000) * 60000;
+    return Math.max(0, Math.round((minuteStart + nextMinutes * 60000 - nowTick) / 1000));
+  };
+  const minutesOf = (nextMinutes: number) => Math.max(0, Math.round(secondsOf(nextMinutes) / 60));
   const nearest = [...routes].sort((a, b) => minutesOf(a.nextMinutes) - minutesOf(b.nextMinutes))[0];
   const nearestMinutes = nearest ? minutesOf(nearest.nextMinutes) : 0;
 
   const refresh = () => {
-    const next = offset >= 8 ? 0 : offset + 1;
-    setOffset(next);
-    const bus = [...routes].sort(
-      (a, b) => Math.max(1, a.nextMinutes - next) - Math.max(1, b.nextMinutes - next),
-    )[0];
-    toast(
-      `实时班次已刷新：${bus.name} 约 ${Math.max(1, bus.nextMinutes - next)} 分钟后发车`,
-      'success',
-    );
+    const now = Date.now();
+    setNowTick(now);
+    const bus = [...routes].sort((a, b) => a.nextMinutes - b.nextMinutes)[0];
+    toast(`已重读真实时间：${bus.name} 约 ${bus.nextMinutes} 分钟后发车`, 'success');
   };
 
   const switchTo = (next: CampusId) => {
     if (next === campusId) return;
-    setOffset(0);
     switchCampus(next);
   };
 
-  const openPublish = (prefill?: string) => {
-    setForm({ ...emptyForm, route: prefill ?? '' });
-    setPublishOpen(true);
+  const focusForm = () => {
+    fromRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    fromRef.current?.focus();
+  };
+
+  const submitPublish = () => {
+    if (isGuest()) {
+      toast('请先到「我的」完成统一认证登录', 'error');
+      navigate('/profile');
+      return;
+    }
+    const res = publishCarpool({
+      campusId,
+      from: form.from,
+      to: form.to,
+      date: form.date,
+      time: form.time,
+      seats: form.seats,
+      note: form.note,
+    });
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) {
+      setForm({ ...blankForm(), from: CAMPUS_NAME[campusId] });
+      setCarpoolCampus('all');
+      bump();
+    }
   };
 
   const join = (recordId: string) => {
@@ -113,40 +152,10 @@ export function Transport() {
     if (res.ok) bump();
   };
 
-  const submitPublish = () => {
-    if (!form.route.trim()) {
-      toast('请填写拼车路线', 'error');
-      return;
-    }
-    if (!form.contact.trim()) {
-      toast('请填写联系方式，方便同学联系你', 'error');
-      return;
-    }
-    addRecord(
-      'carpool',
-      {
-        route: form.route.trim(),
-        time: form.time.trim() || '今天 18:00',
-        seats: Math.max(1, Number(form.seats) || 1),
-        price: Math.max(0, Number(form.price) || 0),
-        contact: form.contact.trim(),
-      },
-      campusId,
-    );
-    toast(`拼车已发布到${CAMPUS_NAME[campusId]}，仅本校区同学可见`, 'success');
-    bump();
-    setPublishOpen(false);
-    setForm(emptyForm);
-  };
-
-  const contactOwner = (contact: string) => {
-    try {
-      const writing = navigator.clipboard?.writeText(contact);
-      if (writing) void writing.catch(() => undefined);
-    } catch {
-      /* 剪贴板不可用时仅提示 */
-    }
-    toast(`车主联系方式：${contact}（已尝试复制）`, 'success');
+  const cancel = (recordId: string) => {
+    const res = cancelCarpool(recordId);
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) bump();
   };
 
   return (
@@ -157,7 +166,7 @@ export function Transport() {
         onBack={() => navigate(-1)}
         right={
           <button
-            onClick={() => openPublish()}
+            onClick={focusForm}
             className="flex items-center gap-1 rounded-full bg-hohai-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-hohai-700 active:scale-95"
           >
             <Plus size={12} />
@@ -170,7 +179,7 @@ export function Transport() {
         <div className="flex items-start gap-1.5 rounded-xl bg-[#FFF7E6] px-3 py-2">
           <ShieldAlert size={13} className="mt-[1px] shrink-0 text-[#B45309]" />
           <p className="text-[10px] leading-snug text-[#92600A]">
-            <b>拼车大厅</b>：按目的地聚合南京南站 / 禄口机场 / 常州校区；跨校区通勤优先官方班车（江宁 ↔ 西康路 3 元，至常州 18 元），拼车仅作补充。
+            <b>拼车大厅</b>：三校区互通可见，自由填写出发地 / 目的地与出发时间；跨校区通勤优先官方班车（江宁 ↔ 西康路 3 元，至常州 18 元），拼车仅作补充。
           </p>
         </div>
 
@@ -248,135 +257,241 @@ export function Transport() {
 
         <div className="mb-2 mt-3.5 flex items-end justify-between px-1">
           <h3 className="text-[15px] font-bold leading-tight text-ink-900">拼车大厅</h3>
-          <span className="text-[10px] text-ink-400">按目的地聚合 · 可发单可占坑</span>
+          <span className="text-[10px] text-ink-400">自由发布 · 实时占坑</span>
         </div>
 
-        <div className="flex gap-1.5">
-          {HALLS.map((h) => (
+        {/* 极简拼车发布表单：所见即发，无需二次弹窗 */}
+        <Card className="p-3">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[12px] font-bold text-ink-900">
+              <Plus size={13} className="text-hohai-600" />
+              发布拼车
+            </span>
+            <span className="text-[8.5px] text-ink-300">三校区互通可见</span>
+          </div>
+
+          <div className="mt-2 flex items-end gap-1.5">
+            <label className="block min-w-0 flex-1 text-[9px] font-semibold text-ink-400">
+              出发地
+              <input
+                ref={fromRef}
+                value={form.from}
+                onChange={(e) => setForm((f) => ({ ...f, from: e.target.value }))}
+                placeholder="出发地"
+                className={cn(inputClass, 'mt-1 h-9 w-full min-w-0 px-2 text-[11px]')}
+              />
+            </label>
             <button
-              key={h.key}
-              onClick={() => setHall(h.key)}
-              className={cn(
-                'flex-1 rounded-full px-2 py-1.5 text-[10.5px] font-semibold transition',
-                hall === h.key ? 'bg-hohai-700 text-white shadow-sm' : 'bg-white text-ink-500 shadow-sm',
-              )}
+              onClick={() => setForm((f) => ({ ...f, from: f.to, to: f.from }))}
+              aria-label="互换出发地与目的地"
+              className="mb-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-hohai-50 text-hohai-700 active:scale-95"
             >
-              {h.label}
+              <ArrowLeftRight size={14} />
             </button>
-          ))}
-        </div>
+            <label className="block min-w-0 flex-1 text-[9px] font-semibold text-ink-400">
+              目的地
+              <input
+                value={form.to}
+                onChange={(e) => setForm((f) => ({ ...f, to: e.target.value }))}
+                placeholder="输入目的地，如南京南站 / 禄口机场"
+                className={cn(inputClass, 'mt-1 h-9 w-full min-w-0 px-2 text-[11px]')}
+              />
+            </label>
+          </div>
 
-        <Card className="mt-2 divide-y divide-hohai-50">
-          {hallCarpools.length === 0 ? (
-            <div className="px-3 py-5 text-center">
-              <div className="text-[11px] font-semibold text-ink-500">{hallMeta.label}大厅暂无拼车</div>
-              <div className="mt-0.5 text-[9.5px] text-ink-400">发一条，同路的同学会看到你</div>
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {QUICK_TO.map((place) => (
               <button
-                onClick={() => openPublish(hallMeta.from)}
-                className="mt-2 rounded-lg bg-hohai-50 px-2.5 py-1.5 text-[10px] font-semibold text-hohai-700 active:scale-95"
+                key={place}
+                onClick={() => setForm((f) => ({ ...f, to: place }))}
+                className={cn(
+                  'rounded-full px-2 py-1 text-[9px] font-semibold active:scale-95',
+                  form.to === place ? 'bg-hohai-700 text-white' : 'bg-hohai-50 text-hohai-700',
+                )}
               >
-                在这里发单
+                {place}
               </button>
+            ))}
+          </div>
+
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="block min-w-0 text-[9px] font-semibold text-ink-400">
+              出发日期
+              <input
+                type="date"
+                value={form.date}
+                min={localToday()}
+                onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+                className={cn(inputClass, 'mt-1 h-9 w-full min-w-0 px-2 text-[10.5px]')}
+              />
+            </label>
+            <label className="block min-w-0 text-[9px] font-semibold text-ink-400">
+              出发时间
+              <input
+                type="time"
+                value={form.time}
+                onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
+                className={cn(inputClass, 'mt-1 h-9 w-full min-w-0 px-2 text-[10.5px]')}
+              />
+            </label>
+          </div>
+
+          <div className="mt-2 flex items-center gap-2">
+            <span className="shrink-0 text-[9px] font-semibold text-ink-400">还缺人数</span>
+            <div className="flex flex-1 gap-1">
+              {[1, 2, 3, 4].map((n) => (
+                <button
+                  key={n}
+                  onClick={() => setForm((f) => ({ ...f, seats: n }))}
+                  className={cn(
+                    'flex-1 rounded-lg py-1.5 text-[10px] font-semibold active:scale-95',
+                    form.seats === n ? 'bg-hohai-700 text-white' : 'bg-hohai-50 text-hohai-700',
+                  )}
+                >
+                  {n} 人
+                </button>
+              ))}
             </div>
-          ) : (
-            <>
-              {hallCarpools.map((item) => {
-                const full = item.seats <= 0;
-                const joined = (item.occupants ?? []).includes(user?.id ?? '');
-                return (
-                  <div key={item.recordId} className="px-3 py-2.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink-800">{item.route}</span>
-                      <Tag color="#004B97" bg="#EAF3FB">{item.campusId ? CAMPUS_NAME[item.campusId] : hallMeta.label}</Tag>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9.5px] text-ink-500">
-                      <span className="flex items-center gap-0.5"><Clock size={9} />{item.time}</span>
-                      <span className="flex items-center gap-0.5"><Users size={9} />余 {Math.max(0, item.seats)} 座</span>
-                      <span className="flex items-center gap-0.5"><Wallet size={9} />¥{item.price}/人</span>
-                      <span className="truncate text-ink-400">{item.contact}</span>
-                    </div>
-                    <button
-                      onClick={() => join(item.recordId)}
-                      disabled={full || joined}
-                      className={cn(
-                        'mt-1.5 w-full rounded-lg py-1.5 text-[10px] font-semibold active:scale-[0.99] disabled:opacity-60',
-                        joined ? 'bg-hohai-50 text-ink-300' : full ? 'bg-[#F1F5F9] text-ink-300' : 'bg-hohai-700 text-white',
-                      )}
-                    >
-                      {joined ? '已占坑' : full ? '已满座' : '我要占坑'}
-                    </button>
-                  </div>
-                );
-              })}
-              <button
-                onClick={() => openPublish(hallMeta.from)}
-                className="flex w-full items-center justify-center gap-1 px-3 py-2 text-[10px] font-semibold text-hohai-700 active:scale-[0.99]"
-              >
-                <Plus size={11} />
-                在{hallMeta.label}大厅发单
-              </button>
-            </>
-          )}
+          </div>
+
+          <input
+            value={form.note}
+            onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
+            placeholder="备注（选填）：可带行李箱 / AA 车费"
+            maxLength={40}
+            className={cn(inputClass, 'mt-2 h-9 w-full px-2 text-[10.5px]')}
+          />
+
+          <button
+            onClick={submitPublish}
+            className="mt-2 w-full rounded-xl hohai-gradient py-2.5 text-[11.5px] font-semibold text-white active:scale-[0.99]"
+          >
+            发布拼车
+          </button>
         </Card>
 
-        <div className="mb-2 mt-3.5 flex items-end justify-between px-1">
-          <h3 className="text-[15px] font-bold leading-tight text-ink-900">本校区拼车</h3>
-          <span className="text-[10px] text-ink-400">{carpools.length} 条同行信息</span>
+        <div className="mb-2 mt-3 flex items-end justify-between px-1">
+          <h3 className="text-[13.5px] font-bold leading-tight text-ink-900">实时拼车单</h3>
+          <span className="text-[10px] text-ink-400">{visibleCarpools.length} 条 · 三校区互通</span>
         </div>
 
-        {carpools.length === 0 ? (
+        {/* 三校区轻量筛选：默认全部，不增加视觉负担 */}
+        <div className="mb-2 flex gap-1.5 overflow-x-auto hide-scrollbar">
+          {([{ key: 'all', label: '全部三校' }, ...CAMPUS_TABS.map((t) => ({ key: t.id, label: CAMPUS_SHORT[t.id] }))] as const).map(
+            (item) => (
+              <button
+                key={item.key}
+                onClick={() => setCarpoolCampus(item.key as 'all' | CampusId)}
+                className={cn(
+                  'shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold active:scale-95',
+                  carpoolCampus === item.key ? 'bg-hohai-700 text-white' : 'bg-white text-ink-500 shadow-sm',
+                )}
+              >
+                {item.label}
+              </button>
+            ),
+          )}
+        </div>
+
+        {visibleCarpools.length === 0 ? (
           <Card className="flex flex-col items-center justify-center px-4 py-6 text-center">
             <Users size={22} className="text-hohai-300" />
-            <div className="mt-1.5 text-[12px] font-semibold text-ink-600">本校区暂无拼车信息</div>
-            <div className="mt-0.5 text-[10px] text-ink-400">发布一条，让同路的同学看到你</div>
-            <button
-              onClick={() => openPublish()}
-              className="mt-2.5 flex items-center gap-1 rounded-lg bg-hohai-50 px-3 py-1.5 text-[11px] font-semibold text-hohai-700 active:scale-95"
-            >
-              <Plus size={12} />
-              发布拼车
-            </button>
+            <div className="mt-1.5 text-[12px] font-semibold text-ink-600">
+              {carpoolCampus === 'all' ? '三校区暂无拼车信息' : `${CAMPUS_SHORT[carpoolCampus]}暂无拼车信息`}
+            </div>
+            <div className="mt-0.5 text-[10px] text-ink-400">在上方填写出发地与目的地，发布第一条拼车</div>
+            {carpoolCampus !== 'all' ? (
+              <button
+                onClick={() => setCarpoolCampus('all')}
+                className="mt-2.5 rounded-lg bg-hohai-50 px-3 py-1.5 text-[11px] font-semibold text-hohai-700 active:scale-95"
+              >
+                看全部三校
+              </button>
+            ) : (
+              <button
+                onClick={focusForm}
+                className="mt-2.5 flex items-center gap-1 rounded-lg bg-hohai-50 px-3 py-1.5 text-[11px] font-semibold text-hohai-700 active:scale-95"
+              >
+                <Plus size={12} />
+                去发布
+              </button>
+            )}
           </Card>
         ) : (
           <div className="space-y-2">
-            {carpools.map((item) => (
-              <Card key={item.recordId} className="p-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-hohai-50 text-hohai-600">
-                        <Route size={13} />
-                      </span>
-                      <span className="truncate text-[12.5px] font-semibold text-ink-800">{item.route}</span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] text-ink-500">
-                      <span className="flex items-center gap-0.5">
-                        <Clock size={10} className="text-hohai-400" />
-                        {item.time}
-                      </span>
-                      <span className="flex items-center gap-0.5">
-                        <Users size={10} className="text-hohai-400" />
-                        余 {item.seats} 座
-                      </span>
-                      <span className="flex items-center gap-0.5">
-                        <Wallet size={10} className="text-hohai-400" />¥{item.price}/人
-                      </span>
+            {visibleCarpools.map((item) => {
+              const ms = carpoolDepartureMs(item);
+              const departed = ms !== null && ms < nowTick;
+              const left = Math.max(0, item.seats);
+              const full = left <= 0;
+              const joined = (item.occupants ?? []).includes(user.id);
+              const mine = item.publisherId === user.id;
+              const routeLabel = item.from && item.to ? `${item.from} → ${item.to}` : item.route ?? '拼车';
+              return (
+                <Card key={item.recordId} className="p-3">
+                  <div className="flex items-start gap-2">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-hohai-50 text-hohai-600">
+                      <Route size={14} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-[12px] font-semibold text-ink-800">{routeLabel}</span>
+                        <span className="shrink-0 rounded bg-hohai-50 px-1 text-[7.5px] font-semibold text-hohai-600">
+                          {CAMPUS_SHORT[item.campusId]}
+                        </span>
+                        <Tag
+                          color={departed ? '#51677D' : full ? '#B45309' : '#0E9F6E'}
+                          bg={departed ? '#F1F5F9' : full ? '#FFF7E6' : '#ECFDF5'}
+                          className="shrink-0"
+                        >
+                          {departed ? '已发车' : full ? '已满员' : `差 ${left} 人`}
+                        </Tag>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9.5px] text-ink-500">
+                        <span className="flex items-center gap-0.5">
+                          <CalendarDays size={9} className="text-hohai-400" />
+                          {departureLabel(item)}
+                        </span>
+                        <span className="flex items-center gap-0.5">
+                          <Users size={9} className="text-hohai-400" />
+                          {full ? '已满员' : `还差 ${left} 人`}
+                        </span>
+                        <span className="truncate text-ink-400">发布人 {item.publisherName}</span>
+                      </div>
+                      {item.note && (
+                        <div className="mt-1 truncate text-[9px] text-ink-400">备注：{item.note}</div>
+                      )}
                     </div>
                   </div>
-                  <button
-                    onClick={() => contactOwner(item.contact)}
-                    className="flex shrink-0 items-center gap-1 rounded-lg bg-hohai-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-hohai-700 active:scale-95"
-                  >
-                    <Contact size={11} />
-                    联系车主
-                  </button>
-                </div>
-                <div className="mt-2 flex items-center gap-1 rounded-lg bg-hohai-50/70 px-2 py-1.5 text-[9.5px] text-ink-400">
-                  <Contact size={10} className="shrink-0 text-hohai-400" />
-                  <span className="truncate">{item.contact}</span>
-                </div>
-              </Card>
-            ))}
+
+                  <div className="mt-2 flex gap-1.5">
+                    {mine ? (
+                      <button
+                        onClick={() => cancel(item.recordId)}
+                        className="w-full rounded-lg bg-[#FFF1F2] py-1.5 text-[10px] font-semibold text-[#BE123C] active:scale-[0.99]"
+                      >
+                        取消发布
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => join(item.recordId)}
+                        disabled={full || joined || departed}
+                        className={cn(
+                          'w-full rounded-lg py-1.5 text-[10px] font-semibold active:scale-[0.99] disabled:opacity-60',
+                          departed || full
+                            ? 'bg-[#F1F5F9] text-ink-300'
+                            : joined
+                              ? 'bg-hohai-50 text-ink-300'
+                              : 'bg-hohai-700 text-white',
+                        )}
+                      >
+                        {departed ? '已发车 · 不可占坑' : full ? '已满员' : joined ? '已占坑' : `加入拼车 · 差 ${left} 人`}
+                      </button>
+                    )}
+                  </div>
+                </Card>
+              );
+            })}
           </div>
         )}
 
@@ -409,68 +524,6 @@ export function Transport() {
           ))}
         </div>
       </div>
-
-      <Sheet
-        open={publishOpen}
-        onClose={() => setPublishOpen(false)}
-        title="发布拼车"
-        footer={
-          <PrimaryButton className="w-full" onClick={submitPublish}>
-            发布到{CAMPUS_NAME[campusId]}
-          </PrimaryButton>
-        }
-      >
-        <div className="space-y-3">
-          <Field label="拼车路线" hint="必填">
-            <input
-              className={inputClass}
-              placeholder="如：江宁 → 南京南站"
-              value={form.route}
-              onChange={(e) => setForm((f) => ({ ...f, route: e.target.value }))}
-            />
-          </Field>
-          <div className="grid grid-cols-2 gap-2.5">
-            <Field label="出发时间">
-              <input
-                className={inputClass}
-                placeholder="今天 17:30"
-                value={form.time}
-                onChange={(e) => setForm((f) => ({ ...f, time: e.target.value }))}
-              />
-            </Field>
-            <Field label="座位数">
-              <input
-                className={inputClass}
-                type="number"
-                min={1}
-                max={7}
-                value={form.seats}
-                onChange={(e) => setForm((f) => ({ ...f, seats: e.target.value }))}
-              />
-            </Field>
-          </div>
-          <Field label="人均价格（元）">
-            <input
-              className={inputClass}
-              type="number"
-              min={0}
-              value={form.price}
-              onChange={(e) => setForm((f) => ({ ...f, price: e.target.value }))}
-            />
-          </Field>
-          <Field label="联系方式" hint="必填">
-            <input
-              className={inputClass}
-              placeholder="微信 / 手机号"
-              value={form.contact}
-              onChange={(e) => setForm((f) => ({ ...f, contact: e.target.value }))}
-            />
-          </Field>
-          <p className="rounded-lg bg-[#FFF7E6] px-2.5 py-2 text-[9.5px] leading-relaxed text-[#92600A]">
-            拼车信息仅对{CAMPUS_NAME[campusId]}同学可见，严禁跨校区撮合；请勿填写与出行无关的个人信息。
-          </p>
-        </div>
-      </Sheet>
     </div>
   );
 }

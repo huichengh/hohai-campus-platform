@@ -1,9 +1,12 @@
+import { useState } from 'react';
 import { Sparkles, Trophy } from 'lucide-react';
 import { useApp } from '../store/AppProvider';
+import { pickRandomHohaiQuote } from '../shared/version';
 import { Modal } from './ui';
 
 export function AchievementModal() {
   const { achievement, closeAchievement } = useApp();
+  const [quote] = useState(() => pickRandomHohaiQuote());
   if (!achievement) return null;
   return (
     <Modal open onClose={closeAchievement}>
@@ -23,7 +26,7 @@ export function AchievementModal() {
         <h3 className="mt-1 text-[18px] font-black text-ink-900">{achievement.title}</h3>
         <p className="mx-auto mt-1.5 max-w-[240px] text-[11.5px] leading-relaxed text-ink-500">{achievement.desc}</p>
         <div className="mt-3 rounded-xl bg-[#FFF8E6] px-3 py-2 text-[10.5px] text-[#8A6A1F]">
-          河海不择细流，故能就其深 —— 你的每一次众包都在让校园更好
+          {quote} —— 你的每一次众包都在让校园更好
         </div>
         <button
           onClick={closeAchievement}

@@ -52,8 +52,10 @@ function buildMatrix(seed: number): boolean[][] {
 
 export function PassCodeModal() {
   const navigate = useNavigate();
-  const { passcodeOpen, setPasscodeOpen, user, role, campusId, level, toast } = useApp();
+  const { passcodeOpen, setPasscodeOpen, user, role, level, toast } = useApp();
   const [now, setNow] = useState(Date.now());
+  /** 手动刷新时递增，参与二维码矩阵种子，点击后立即变化 */
+  const [nonce, setNonce] = useState(0);
 
   useEffect(() => {
     if (!passcodeOpen) return;
@@ -66,8 +68,8 @@ export function PassCodeModal() {
   const remain = 30 - (Math.floor(now / 1000) % 30);
   const matrix = useMemo(() => {
     const base = user.studentNo.split('').reduce((s, c) => s + c.charCodeAt(0), 0);
-    return buildMatrix(base + bucket * 37);
-  }, [user.studentNo, bucket]);
+    return buildMatrix(base + bucket * 37 + nonce * 7919);
+  }, [user.studentNo, bucket, nonce]);
 
   if (!passcodeOpen) return null;
   const meta = ROLE_META[role];
@@ -110,7 +112,20 @@ export function PassCodeModal() {
                   </span>
                 </div>
                 <div className="mt-0.5 truncate text-[10px] text-white/65">
-                  {user.college} · {CAMPUS_NAME[campusId]} · {user.dormBuilding}
+                  {role === 'guest' ? (
+                    <button
+                      onClick={() => {
+                        setPasscodeOpen(false);
+                        navigate('/profile');
+                      }}
+                      className="inline-flex items-center gap-0.5 text-[#FFE3A6] underline decoration-dotted underline-offset-2"
+                    >
+                      游客预览 · 点击前往统一认证
+                      <ChevronRight size={10} />
+                    </button>
+                  ) : (
+                    `${user.college} · ${CAMPUS_NAME[user.homeCampusId]}${role === 'student' ? ` · ${user.dormBuilding}` : ''}`
+                  )}
                 </div>
               </div>
             </div>
@@ -143,14 +158,14 @@ export function PassCodeModal() {
                 <ShieldCheck size={11} />
                 动态码 {remain}s 后刷新 · 仅限本人
               </span>
-              <span className="tnum text-white/85">NO.{user.studentNo.slice(-6)}</span>
+              <span className="tnum text-white/85">{role === 'guest' ? 'GUEST' : `NO.${user.studentNo.slice(-6)}`}</span>
             </div>
 
             <div className="relative mt-3 grid grid-cols-3 gap-1.5 pb-3">
               {[
-                { k: role === 'staff' ? '工号' : '学号', v: user.studentNo },
+                { k: role === 'staff' || role === 'teacher' ? '工号' : '学号', v: role === 'guest' ? '未认证' : user.studentNo },
                 { k: '身份', v: meta.label },
-                { k: '校区', v: CAMPUS_NAME[campusId].replace('校区', '') },
+                { k: '常驻校区', v: CAMPUS_NAME[user.homeCampusId].replace('校区', '') },
               ].map((item) => (
                 <div key={item.k} className="rounded-lg bg-white/10 px-1.5 py-1 text-center">
                   <div className="text-[8.5px] text-white/55">{item.k}</div>
@@ -170,6 +185,7 @@ export function PassCodeModal() {
         <button
           onClick={() => {
             setNow(Date.now());
+            setNonce((n) => n + 1);
             toast('通行码已手动刷新', 'success');
           }}
           className="mx-auto mt-3 flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1.5 text-[11px] font-medium text-white backdrop-blur active:scale-95"

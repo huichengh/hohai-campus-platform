@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
@@ -43,6 +43,7 @@ import {
   completeErrand,
   getErrandWallet,
   listErrands,
+  listSecondhandOrders,
   listSecondhand,
   listShopOrders,
   listShopSkus,
@@ -132,11 +133,33 @@ export function Market() {
   });
 
   /* 校内商店 */
-  const [storeId, setStoreId] = useState<string>(SHOP_STORES[0].id);
+  const storeParam = params.get('store');
+  const [storeId, setStoreId] = useState<string>(
+    storeParam && SHOP_STORES.some((s) => s.id === storeParam) ? storeParam : SHOP_STORES[0].id,
+  );
   const [cart, setCart] = useState<Record<string, number>>({});
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [deliverMode, setDeliverMode] = useState<'pickup' | 'dorm'>('pickup');
-  const [deliverTo, setDeliverTo] = useState(sameCampus ? user.dormBuilding : dormBuildings[0]);
+  const [deliverTo, setDeliverTo] = useState(
+    role === 'student' && sameCampus && /^\d+号楼$/.test(user.dormBuilding) ? user.dormBuilding : dormBuildings[0],
+  );
+  /* 校区或身份切换后重置配送楼栋，非纯数字楼栋一律回退首个纯数字宿舍楼 */
+  const deliverInited = useRef(false);
+  useEffect(() => {
+    if (!deliverInited.current) {
+      deliverInited.current = true;
+      return;
+    }
+    setDeliverTo(
+      role === 'student' && sameCampus && /^\d+号楼$/.test(user.dormBuilding) ? user.dormBuilding : dormBuildings[0],
+    );
+  }, [campusId, role, dormBuildings, sameCampus, user.dormBuilding]);
+
+  /* URL ?store= 深链：切换店铺并支持外部搜索直达 */
+  useEffect(() => {
+    const target = params.get('store');
+    if (target && SHOP_STORES.some((s) => s.id === target)) setStoreId(target);
+  }, [params]);
 
   const secondhand = useMemo(() => listSecondhand(campusId, scope), [rev, campusId, scope]);
   const shopAll = useMemo(() => listShopSkus(campusId), [rev, campusId]);
@@ -144,10 +167,12 @@ export function Market() {
   const errands = useMemo(() => listErrands(campusId), [rev, campusId]);
   const wallet = useMemo(() => getErrandWallet(), [rev]);
   const shopOrders = useMemo(() => listShopOrders(), [rev]);
+  const marketOrders = useMemo(() => listSecondhandOrders(), [rev]);
 
   const visibleSecondhand = secondhand
     .filter((m) => !category || m.category === category)
-    .filter((m) => !building || m.building === building)
+    /* 看三校时忽略楼栋筛选，避免跨校区商品被本校楼栋误伤 */
+    .filter((m) => scope === 'all' || !building || m.building === building)
     .filter((m) => !canShipOnly || m.canShip)
     .filter((m) => !selfPick || m.building === user.dormBuilding);
 
@@ -383,6 +408,7 @@ export function Market() {
     let okCount = 0;
     let codes: string[] = [];
     let total = 0;
+    const succeededStores: string[] = [];
     Object.entries(cartStoreGroups).forEach(([sid, rows]) => {
       const res = createShopOrder({
         campusId,
@@ -393,6 +419,7 @@ export function Market() {
       });
       if (res.ok) {
         okCount += 1;
+        succeededStores.push(sid);
         total += res.order?.total ?? 0;
         if (res.order?.pickupCode) codes = [...codes, res.order.pickupCode];
       } else {
@@ -406,7 +433,14 @@ export function Market() {
           : `已生成 ${okCount} 个配送订单 ¥${Math.round(total * 10) / 10}，30 分钟内送达 ${deliverTo}`,
         'success',
       );
-      setCart({});
+      /* 仅清空下单成功的店铺商品，失败店铺保留在购物车 */
+      setCart((prev) => {
+        const next = { ...prev };
+        succeededStores.forEach((sid) => {
+          (cartStoreGroups[sid] ?? []).forEach((row) => delete next[row.sku.id]);
+        });
+        return next;
+      });
       setCheckoutOpen(false);
       bump();
     }
@@ -632,6 +666,28 @@ export function Market() {
                 ))}
               </div>
             )}
+
+            {marketOrders.length > 0 && (
+              <Card className="mt-2 p-3">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-ink-900">
+                  <Package size={13} className="text-hohai-600" /> 二手待面交订单
+                </div>
+                {marketOrders.slice(0, 4).map((order) => (
+                  <div key={order.recordId} className="mt-1.5 rounded-xl bg-hohai-50/70 px-2.5 py-2">
+                    <div className="flex items-center justify-between">
+                      <span className="truncate text-[9.5px] text-ink-600">{order.title}</span>
+                      <span className="tnum shrink-0 text-[10px] font-black text-hohai-700">¥{order.price}</span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[8.5px] text-ink-400">
+                      <span className="truncate">
+                        卖家 {order.sellerName} · {order.status}
+                      </span>
+                      <span className="shrink-0">{formatRelative(order.createdAt)}</span>
+                    </div>
+                  </div>
+                ))}
+              </Card>
+            )}
           </div>
         )}
 
@@ -742,14 +798,17 @@ export function Market() {
                             开始配送
                           </button>
                         )}
-                        {(o.status === 'taken' || o.status === 'delivering') && (isTaker || isPublisher) && (
+                        {o.status === 'delivering' && isPublisher && (
                           <button
                             onClick={() => finish(o.id)}
                             className="flex items-center gap-0.5 rounded-md bg-ok px-2 py-1 text-[9.5px] font-semibold text-white active:scale-95"
                           >
                             <CheckCircle2 size={10} />
-                            完成确认
+                            确认完单
                           </button>
+                        )}
+                        {o.status === 'delivering' && isTaker && !isPublisher && (
+                          <span className="text-[8.5px] text-ink-400">等待发布人确认完单</span>
                         )}
                         {o.status === 'done' && (
                           <span className="flex items-center gap-0.5 text-[9px] font-semibold text-ok">
@@ -767,12 +826,18 @@ export function Market() {
         )}
 
         {tab === 'shop' && (
-          <div className="mt-2.5 space-y-2.5">
+          <div className="mt-2.5 space-y-2.5 pb-20">
             <div className="grid grid-cols-3 gap-1.5">
               {SHOP_STORES.map((store) => (
                 <button
                   key={store.id}
-                  onClick={() => setStoreId(store.id)}
+                  onClick={() => {
+                    setStoreId(store.id);
+                    const nextParams = new URLSearchParams(params);
+                    nextParams.set('tab', 'shop');
+                    nextParams.set('store', store.id);
+                    setParams(nextParams, { replace: true });
+                  }}
                   className={cn(
                     'rounded-xl border px-2 py-2 text-left transition',
                     storeId === store.id ? 'border-hohai-500 bg-hohai-50' : 'border-hohai-100 bg-white',
@@ -864,7 +929,10 @@ export function Market() {
             )}
 
             {cartCount > 0 && (
-              <div className="sticky bottom-2 z-30">
+              <div
+                className="fixed inset-x-0 z-[950] w-full px-3"
+                style={{ bottom: 'calc(68px + env(safe-area-inset-bottom, 0px))' }}
+              >
                 <div className="flex items-center gap-2 rounded-2xl border border-hohai-100 bg-white px-3 py-2 shadow-float">
                   <span className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
                     <ShoppingCart size={16} />

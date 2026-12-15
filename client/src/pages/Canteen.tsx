@@ -10,7 +10,6 @@ import {
   Radio,
   Snowflake,
   Sparkles,
-  ThumbsUp,
   TrendingDown,
   TrendingUp,
   Utensils,
@@ -23,7 +22,7 @@ import { useApp } from '../store/AppProvider';
 import { CAMPUS_NAME, cn, formatRelative, isToday } from '../shared/utils';
 import { CROWDING_META } from '../shared/constants';
 import {
-  getPoints,
+  getTodayPoints,
   listCanteens,
   listDishes,
   pushDish,
@@ -42,7 +41,7 @@ export function Canteen() {
 
   const canteens = useMemo(() => listCanteens(campusId), [campusId, rev]);
   const dishes = useMemo(() => listDishes(campusId), [campusId, rev]);
-  const points = getPoints();
+  const points = getTodayPoints();
 
   const totalSeats = canteens.reduce((s, c) => s + c.aiSeats, 0);
   const busiest = [...canteens].sort((a, b) => a.aiSeats - b.aiSeats)[0];
@@ -95,7 +94,14 @@ export function Canteen() {
             <p className="mt-0.5 text-[9px] leading-snug text-ink-400">人人上报一处拥挤，人人少排十分钟 · 上报 +5 浪花</p>
           </div>
           <button
-            onClick={() => navigate('/canteen/self-select')}
+            onClick={() => {
+              const first = canteens[0];
+              if (!first) {
+                toast('当前校区暂无食堂数据', 'error');
+                return;
+              }
+              setTarget({ canteenId: first.id, name: first.name });
+            }}
             className="shrink-0 rounded-lg bg-hohai-700 px-2 py-1 text-[9px] font-semibold text-white active:scale-95"
           >
             去上报
@@ -112,7 +118,7 @@ export function Canteen() {
               <span className="rounded-full bg-white/18 px-2 py-[2px] text-[9px]">实时 · {canteens.length} 个食堂</span>
             </div>
             <p className="mt-1.5 text-[10.5px] leading-relaxed text-white/85">
-              当前三食堂共 <b className="text-white">{totalSeats}</b> 个预估余座。
+              当前 {canteens.length} 个食堂共 <b className="text-white">{totalSeats}</b> 个预估余座。
               「{busiest?.name}」最拥挤，建议错峰或前往「{best?.name}」（约 {best?.aiSeats} 座）。
               今日你已获 {points} 浪花，上报拥挤度 +5。
             </p>

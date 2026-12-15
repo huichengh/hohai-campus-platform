@@ -1,11 +1,12 @@
 /**
- * AI 每日校园早报：读取本地/后端真实数据，聚合 3~4 条高相关提醒。
- * 只做轻量计算，不新增数据表，不发起网络请求，静态部署同样可用。
+ * AI 每日校园早报：读取本地真实数据，聚合 3~4 条高相关提醒。
+ * 校历统一来自 shared/calendar，假期不催上课，只统计当周真实课程。
  */
 
-import type { CampusId } from '../shared/types';
+import type { CampusId, SessionRole } from '../shared/types';
 import { CAMPUS_SHORT, isToday } from '../shared/utils';
 import { getCampusWeather } from '../shared/liveData';
+import { matchTeachingWeek, teachingCalendar } from '../shared/calendar';
 import { listCareer, listClassGroups, listSubscriptions, listTimetable } from './dataService';
 
 export interface BriefItem {
@@ -21,57 +22,52 @@ export interface DailyBrief {
   summary: string;
 }
 
-/** 学期区间：1~18 周按单双周显示，区间外自动显示假期 */
-const TERMS = [
-  { name: '2026 秋季学期', start: new Date(2026, 8, 1), weeks: 18, breakAfter: '寒假假期中' },
-  { name: '2027 春季学期', start: new Date(2027, 1, 23), weeks: 18, breakAfter: '暑假假期中' },
-];
-const WEEK_MS = 7 * 24 * 3600 * 1000;
-
-export function teachingCalendar(): { label: string; week: number | null } {
-  const now = Date.now();
-  for (const term of TERMS) {
-    const start = term.start.getTime();
-    const end = start + term.weeks * WEEK_MS;
-    if (now >= start && now < end) {
-      const week = Math.floor((now - start) / WEEK_MS) + 1;
-      return { label: `第 ${week} 教学周（${week % 2 === 1 ? '单' : '双'}周）`, week };
-    }
-  }
-  if (now < TERMS[0].start.getTime()) return { label: '秋季学期未开始', week: null };
-  for (let i = 0; i < TERMS.length - 1; i += 1) {
-    const end = TERMS[i].start.getTime() + TERMS[i].weeks * WEEK_MS;
-    if (now >= end && now < TERMS[i + 1].start.getTime()) return { label: TERMS[i].breakAfter, week: null };
-  }
-  return { label: TERMS[TERMS.length - 1].breakAfter, week: null };
-}
-
-export function getDailyBrief(campusId: CampusId): DailyBrief {
+export function getDailyBrief(
+  campusId: CampusId,
+  userId?: string,
+  role?: SessionRole,
+  homeCampusId?: CampusId,
+): DailyBrief {
   const now = new Date();
   const weekday = now.getDay() === 0 ? 7 : now.getDay();
-  const calendar = teachingCalendar();
+  const calendar = teachingCalendar(now);
   const items: BriefItem[] = [];
+  const isStudent = role === 'student';
+  const isClassMember = role === 'student' || role === 'teacher';
 
-  const todaySlots = listTimetable()
-    .filter((s) => s.weekday === weekday)
-    .sort((a, b) => a.startSlot - b.startSlot);
-  if (todaySlots.length) {
-    const first = todaySlots[0];
-    items.push({
-      id: 'class',
-      short: `第 ${first.startSlot} 节有课`,
-      text: `${calendar.label} · 今天有 ${todaySlots.length} 节课，第一节「${first.name}」${first.startSlot}-${first.endSlot} 节在 ${first.location}`,
-      route: '/timetable',
-      cta: '查看课表',
-    });
-  } else {
-    items.push({
-      id: 'class',
-      short: '今天没课',
-      text: `${calendar.label} · 今天没有课程安排，可安排自习或旁听`,
-      route: '/timetable',
-      cta: '看课表',
-    });
+  /* 仅学生生成本人今日排课提醒；游客与后勤不读取个人课表 */
+  if (isStudent) {
+    if (calendar.week === null) {
+      items.push({
+        id: 'holiday',
+        short: calendar.holiday ?? '假期中',
+        text: `当前处于${calendar.holiday ?? '假期'}，今日无排课，可安排自习、复习或陪伴家人`,
+        route: '/timetable',
+        cta: '看校历',
+      });
+    } else {
+      const todayCourses = listTimetable()
+        .filter((s) => s.weekday === weekday && s.slotType === 'course' && matchTeachingWeek(s.weeks, calendar.week as number))
+        .sort((a, b) => a.startSlot - b.startSlot);
+      if (todayCourses.length) {
+        const first = todayCourses[0];
+        items.push({
+          id: 'class',
+          short: `第 ${first.startSlot} 节有课`,
+          text: `${calendar.label} · 今天有 ${todayCourses.length} 节课，第一节「${first.name}」第 ${first.startSlot}-${first.endSlot} 节在 ${first.location}`,
+          route: '/timetable',
+          cta: '查看课表',
+        });
+      } else {
+        items.push({
+          id: 'class',
+          short: '今天没课',
+          text: `${calendar.label} · 今天没有课程安排，可安排自习或旁听`,
+          route: '/timetable',
+          cta: '看课表',
+        });
+      }
+    }
   }
 
   const weather = getCampusWeather(campusId);
@@ -79,11 +75,13 @@ export function getDailyBrief(campusId: CampusId): DailyBrief {
     id: 'weather',
     short: weather.alert.includes('阵风') ? '大风提醒' : '天气平稳',
     text: `${CAMPUS_SHORT[campusId]} ${weather.text} ${weather.temp} · ${weather.wind}，${weather.alert}`,
-    route: '/map',
+    route: '/campus-map',
     cta: '看地图',
   });
 
-  const freshDish = listSubscriptions().find((d) => d.pushedAt && isToday(d.pushedAt));
+  const freshDish = listSubscriptions()
+    .filter((d) => d.campusId === campusId && d.pushedAt && isToday(d.pushedAt))
+    .sort((a, b) => (b.pushedAt ?? '').localeCompare(a.pushedAt ?? ''))[0];
   if (freshDish) {
     items.push({
       id: 'dish',
@@ -105,16 +103,21 @@ export function getDailyBrief(campusId: CampusId): DailyBrief {
     });
   }
 
-  const pendingGroups = listClassGroups(campusId).filter((g) => g.need > g.confirmed);
-  if (pendingGroups.length) {
-    const first = pendingGroups[0];
-    items.push({
-      id: 'class_group',
-      short: `${pendingGroups.length} 条接龙待确认`,
-      text: `班级群「${first.groupName}」有 ${pendingGroups.length} 条接龙待确认，最新「${first.title}」截止 ${first.deadline}`,
-      route: '/messages',
-      cta: '去班级群',
-    });
+  /* 仅本班师生统计本人尚未确认的接龙，且固定读取常驻班级校区 */
+  if (isClassMember) {
+    const pendingGroups = listClassGroups(homeCampusId ?? campusId).filter(
+      (g) => g.need > g.confirmed && !(g.confirmedBy ?? []).includes(userId ?? ''),
+    );
+    if (pendingGroups.length) {
+      const first = pendingGroups[0];
+      items.push({
+        id: 'class_group',
+        short: `${pendingGroups.length} 条接龙待确认`,
+        text: `班级群「${first.groupName}」有 ${pendingGroups.length} 条接龙待确认，最新「${first.title}」截止 ${first.deadline}`,
+        route: '/class-group',
+        cta: '去班级群',
+      });
+    }
   }
 
   const picked = items.slice(0, 4);

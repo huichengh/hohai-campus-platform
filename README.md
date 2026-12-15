@@ -1,10 +1,10 @@
-# 水之子（ShuiZhiZi）· 河海大学 AI 驱动五方共赢智慧校园平台
+# 水之子（Howave）· 河海大学 AI 驱动五方共赢智慧校园平台
 
 > 河海不择细流，故能就其深。三校区、三端身份、一套双轨引擎，开箱即用的校园数字生活样板。
 
 ## 1. 五方共赢
 
-| 角色 | 得到什么 | 在「水之子」里的落点 |
+| 角色 | 得到什么 | 在「水之子 Howave」里的落点 |
 | --- | --- | --- |
 | 学生 | 省时、省钱、少踩坑 | 智慧干饭、抢座拼车、课程百科、考研校招、资料共享、宿舍 IoT、福利商城 |
 | 教师 | 真实课堂反馈与课程主理权 | 认领课程、私密建议信箱（仅教师可见）、已阅采纳、AI 中性攻略 |
@@ -50,7 +50,7 @@ npm run install:all
 # 初始化 / 重置 SQLite 演示数据
 npm run db:reset
 
-# 前后端同时启动（client 5173，server 8787，Vite 代理 /api）
+# 前后端同时启动（client 5173，server 3001，Vite 代理 /api）
 npm run dev
 
 # 仅前端
@@ -64,21 +64,28 @@ npm run build
 
 ## 5. AI 引擎与智谱 Key 配置
 
-三层通道，任何一层不可用都会静默降级，公开链接不出现报错：
+通道优先级，任何一层不可用都会静默降级，公开链接不出现报错：
 
 1. 浏览器直连：在「我的 → AI 引擎设置」临时填入智谱 Key，仅保存在 `sessionStorage`，用原生 `fetch()` 直连智谱（前端永不硬编码 Key、不引入 Node SDK）
-2. 后端在线：走 `/api/ai/chat`、`/api/ai/vision`，服务端 1 并发串行队列 + 超时重试 + 备用模型，避免免费额度 429
-3. 本地引擎：`localAiEngine` 读取三校区实时数据作答，断网、断后端、无 Key 均可用
+2. 独立无密网关 / 后端在线：优先 `VITE_AI_GATEWAY_URL`（仅网关域名），否则同源 `/api/ai/*`；网关与后端均为 1 并发串行队列（网关上限 12、后端上限 15）+ 超时重试 + 免费模型回退
+3. 本地引擎：`localAiEngine` 读取三校区实时数据作答（问答会自动注入当前校区食堂 / 菜价 / 余座 / 校巴 / 积分快照），断网、断后端、无 Key 均可用
 
 服务端 `.env`（参考 `server/.env.example`）：
 
 ```env
 AI_BASE_URL=https://open.bigmodel.cn/api/paas/v4
 AI_API_KEY=你的智谱Key
-AI_TEXT_MODEL=glm-4.7-flash
-AI_FALLBACK_TEXT_MODEL=glm-z1-flash
-AI_VISION_MODEL=glm-4.6v-flash
+AI_TEXT_MODEL=glm-4-flash
+AI_FALLBACK_TEXT_MODEL=glm-4.7-flash
+AI_VISION_MODEL=glm-4v-flash
 ```
+
+AI 首选响应最快的 `glm-4-flash`，文本回退链 `glm-4-flash → glm-4.7-flash → glm-z1-flash`，视觉回退链 `glm-4v-flash → glm-4.6v-flash`，全部为智谱永久免费模型。网关与后端串行队列保证高峰期不触发并发限流，排队超时后同源回退，页面不报错。
+
+### 纯静态托管的 2 步绑定（`ai-gateway/`）
+
+1. 将 `ai-gateway/` 部署到 Vercel（Root Directory 设为 `ai-gateway`）或 Cloudflare Workers（`wrangler deploy worker.js`），在平台环境变量配置 `AI_API_KEY` 与 `ALLOWED_ORIGINS`；
+2. 在 `client/.env.production` 写入 `VITE_AI_GATEWAY_URL=https://你的网关域名`，重新 `npm run build` 并覆盖发布静态站。
 
 模型输出会统一清洗 `<think>` 思维链与 JSON 代码围栏，识图接口支持压缩后的 Base64 图片。
 
@@ -86,7 +93,7 @@ AI_VISION_MODEL=glm-4.6v-flash
 
 - 设备目录：`IOT_DEVICE_CATALOG`（洗衣机 / 打印机 / 自动咖啡机，三校区）
 - 前端离线引擎：`localDb.createIotOrder / updateIotOrder`，订单写入 `CampusRecord(kind='iot_order')`
-- 后端网关：`/api/iot/devices`、`/api/iot/orders`、`/api/iot/callback`
+- 后端网关：`/api/iot/devices`、`/api/iot/orders`、`/api/iot/orders/:orderId`，厂商回调统一走 `/api/iot/webhook/:vendor`
 - 环境变量：`IOT_MODE=mock|vendor_http`、`WASHER_API_BASE`、`PRINTER_API_BASE`、`COFFEE_API_BASE` 及对应 Token
 - 兑换的「免费打印券」可在「宿舍生活 · 云打印」下单时真实核销，订单金额自动归零
 - 保卫处道闸预留：`server/src/services/iotAdapter.ts` 的 `GateAccessVendorAdapter`（`openBarrier / listGates`），配置 `GATE_API_BASE_URL`、`GATE_API_KEY` 即启用真实网关，留空自动使用 mock，前端界面不暴露任何技术细节
@@ -101,6 +108,8 @@ AI_VISION_MODEL=glm-4.6v-flash
 6. 广场：五频道瀑布流、搭子满员锁定、失物核销 +30、社团荣誉星
 7. 我的：内嵌统一认证三端直登、AI 引擎设置、动态通行码、奥蓝状态
 8. 福利商城：宿舍楼周贡献榜、杂志社文创、学生特权、打印券核销与 4 套海宝皮肤
+9. 我的 → 我的班级群：班级通知 / 群聊互动 / 班级信息三个 Tab（游客与后勤不可进入，发布通知仅班导师）；消息中心与今日早报的班级群提醒同样落到 `/class-group`
+10. 自习余位：番茄专注钟（25 / 45 / 5 分钟）→ 完成后自动记录 +5 浪花；「校准余座」填写真实数字后同步首页与自习页
 
 ## 8. TRAE 一键部署
 
@@ -119,5 +128,5 @@ npm run build            # 产出 client/dist
 
 ## 9. 版本
 
-- 应用版本：`1.6.7`（构建 2026.12.14，数据 schema `db-v10`）
+- 应用版本：`1.9.1`（构建 2026.12.15，数据 schema `db-v10`）
 - 版本号与更新日志统一维护在 [version.ts](client/src/shared/version.ts) 与 [server/src/index.ts](server/src/index.ts)

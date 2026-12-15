@@ -12,15 +12,6 @@ export function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }
 
-export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 export function formatRelative(iso: string): string {
   const t = new Date(iso).getTime();
   if (Number.isNaN(t)) return '';
@@ -33,11 +24,6 @@ export function formatRelative(iso: string): string {
   const d = Math.floor(h / 24);
   if (d < 7) return `${d} 天前`;
   return new Date(iso).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
-}
-
-export function formatClock(iso: string): string {
-  const d = new Date(iso);
-  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
 export function formatDateTime(iso: string): string {
@@ -54,6 +40,13 @@ export function startOfToday(): number {
 
 export function isToday(iso: string): boolean {
   return new Date(iso).getTime() >= startOfToday();
+}
+
+/** 本地时区 YYYY-MM-DD（严禁 UTC toISOString，避免跨时区日期错位） */
+export function localToday(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 /** 水之子成长段位 */

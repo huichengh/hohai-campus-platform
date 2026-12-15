@@ -4,11 +4,13 @@ import { Card, Field, PrimaryButton, Sheet, Tag, inputClass } from './ui';
 import { HohaiPattern } from './HohaiPattern';
 import { useApp } from '../store/AppProvider';
 import { CAMPUS_TABS } from '../shared/constants';
-import { CAMPUS_NAME, CAMPUS_SHORT, cn, formatRelative } from '../shared/utils';
+import { CAMPUS_NAME, CAMPUS_SHORT, cn, formatRelative, localToday } from '../shared/utils';
 import {
+  GATE_REJECT_REASONS,
   approveGatePass,
   createGatePass,
-  listGatePasses,
+  listMyGatePasses,
+  listStaffGatePasses,
   rejectGatePass,
 } from '../services/dataService';
 import type { CampusId, GatePass, VisitType } from '../shared/types';
@@ -29,7 +31,7 @@ const STATUS_META: Record<GatePass['status'], { color: string; bg: string }> = {
 };
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return localToday();
 }
 
 /** 剪贴板不可用时用 execCommand 兜底 */
@@ -184,7 +186,7 @@ export function GatePassSheet({ open, onClose }: { open: boolean; onClose: () =>
 
         <div className="grid grid-cols-2 gap-2">
           <Field label="入校日期">
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
+            <input type="date" min={today()} value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
           </Field>
           <Field label="入校时段">
             <select value={slot} onChange={(e) => setSlot(e.target.value)} className={inputClass}>
@@ -205,7 +207,7 @@ export function GatePassSheet({ open, onClose }: { open: boolean; onClose: () =>
 /** 我的入校报备 + 临时通行凭证（按当前浏览校区过滤） */
 export function GatePassCenter({ compact = false, autoOpen = false }: { compact?: boolean; autoOpen?: boolean }) {
   const { campusId, rev, toast } = useApp();
-  const passes = useMemo(() => listGatePasses(campusId), [rev, campusId]);
+  const passes = useMemo(() => listMyGatePasses(campusId), [rev, campusId]);
   const [sheetOpen, setSheetOpen] = useState(autoOpen);
   const [manualText, setManualText] = useState('');
 
@@ -244,7 +246,8 @@ export function GatePassCenter({ compact = false, autoOpen = false }: { compact?
           <div className="mt-2 space-y-1.5">
             {passes.slice(0, 3).map((p) => {
               const meta = STATUS_META[p.status];
-              const approved = p.status === '已批准';
+              const expired = p.date < localToday();
+              const approved = p.status === '已批准' && !expired;
               return (
                 <div key={p.recordId} className="rounded-xl border border-hohai-100 px-2.5 py-2">
                   <div className="flex items-center gap-1.5">
@@ -255,8 +258,8 @@ export function GatePassCenter({ compact = false, autoOpen = false }: { compact?
                     <Tag color="#0A6CA8" bg="#EAF3FB">
                       {CAMPUS_SHORT[p.campusId]}
                     </Tag>
-                    <Tag color={meta.color} bg={meta.bg}>
-                      {p.status}
+                    <Tag color={expired ? '#51677D' : meta.color} bg={expired ? '#F1F5F9' : meta.bg}>
+                      {expired ? '已过期' : p.status}
                     </Tag>
                   </div>
                   <div className="mt-0.5 text-[8.5px] text-ink-400">
@@ -287,7 +290,9 @@ export function GatePassCenter({ compact = false, autoOpen = false }: { compact?
                       </div>
                     </div>
                   ) : (
-                    p.note && <p className="mt-1 text-[8.5px] leading-relaxed text-ink-400">{p.note}</p>
+                    <p className="mt-1 text-[8.5px] leading-relaxed text-ink-400">
+                      {expired ? '该报备已过期，如需入校请重新提交报备' : p.note}
+                    </p>
                   )}
                 </div>
               );
@@ -314,12 +319,15 @@ export function GatePassCenter({ compact = false, autoOpen = false }: { compact?
 /** 后勤工作台：待审批 + 历史记录 */
 export function GatePassApproval({ campusId }: { campusId: CampusId }) {
   const { rev, bump, toast } = useApp();
-  const passes = useMemo(() => listGatePasses(campusId), [rev, campusId]);
+  const passes = useMemo(() => listStaffGatePasses(campusId), [rev, campusId]);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const pending = passes.filter((p) => p.status === '待审批');
   const history = passes.filter((p) => p.status !== '待审批').slice(0, 5);
 
   const act = (recordId: string, approve: boolean) => {
-    const res = approve ? approveGatePass(recordId) : rejectGatePass(recordId);
+    const res = approve
+      ? approveGatePass(recordId)
+      : rejectGatePass(recordId, reasons[recordId] ?? GATE_REJECT_REASONS[0]);
     toast(res.message, res.ok ? 'success' : 'error');
     if (res.ok) bump();
   };
@@ -356,6 +364,16 @@ export function GatePassApproval({ campusId }: { campusId: CampusId }) {
                 <Check size={11} />
                 一键批准
               </button>
+              <select
+                value={reasons[p.recordId] ?? GATE_REJECT_REASONS[0]}
+                onChange={(e) => setReasons((prev) => ({ ...prev, [p.recordId]: e.target.value }))}
+                className="shrink-0 rounded-lg border border-hohai-100 bg-white px-1 text-[9px] text-ink-500"
+                aria-label="驳回原因"
+              >
+                {GATE_REJECT_REASONS.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
               <button
                 onClick={() => act(p.recordId, false)}
                 className="rounded-lg bg-[#FFF1F2] px-2.5 py-1.5 text-[10px] font-semibold text-danger active:scale-95"

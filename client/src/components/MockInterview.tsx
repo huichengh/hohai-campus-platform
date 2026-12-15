@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Sparkles, Wand2 } from 'lucide-react';
 import { PrimaryButton, Sheet } from './ui';
 import { evaluateMockInterview, fetchMockInterviewQuestions, mockInterviewQuestions, type MockEvaluation, type MockQuestion } from '../services/aiClient';
@@ -22,6 +22,13 @@ export function MockInterview({ item, onClose, toast }: Props) {
   const [cloudQuestions, setCloudQuestions] = useState<MockQuestion[] | null>(null);
   const { bump } = useApp();
 
+  const stepRef = useRef(0);
+  const answersRef = useRef<string[]>(['', '', '']);
+  useEffect(() => {
+    stepRef.current = step;
+    answersRef.current = answers;
+  }, [step, answers]);
+
   const localQuestions = useMemo(
     () => (item ? mockInterviewQuestions(item.company, item.industry) : []),
     [item],
@@ -38,7 +45,10 @@ export function MockInterview({ item, onClose, toast }: Props) {
     let cancelled = false;
     void fetchMockInterviewQuestions(item.company, item.title, item.industry)
       .then((res) => {
-        if (!cancelled && res.source !== 'local') setCloudQuestions(res.questions);
+        if (cancelled || res.source === 'local') return;
+        // 仅在用户尚未开始作答时替换题目，避免覆盖已输入的回答内容
+        if (stepRef.current !== 0 || answersRef.current.some((a) => a.trim())) return;
+        setCloudQuestions(res.questions);
       })
       .catch(() => undefined);
     return () => {
@@ -146,7 +156,7 @@ export function MockInterview({ item, onClose, toast }: Props) {
           >
             {evaluating ? 'AI 面试官正在点评…' : isLast ? '提交并生成评估卡' : '下一题'}
           </PrimaryButton>
-          <p className="mt-1.5 text-center text-[8.5px] text-ink-300">回答仅用于本次模拟，不会上传到任何第三方平台</p>
+          <p className="mt-1.5 text-center text-[8.5px] text-ink-300">回答仅用于本次模拟面试评估</p>
         </>
       ) : (
         <>

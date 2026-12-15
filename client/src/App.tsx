@@ -19,6 +19,7 @@ import { Welfare } from './pages/Welfare';
 import { Profile } from './pages/Profile';
 import { DormLife } from './pages/DormLife';
 import { StaffWorkbench } from './pages/StaffWorkbench';
+import { ClassGroup } from './pages/ClassGroup';
 
 export default function App() {
   return (
@@ -44,6 +45,7 @@ export default function App() {
             <Route path="/profile" element={<Profile />} />
             <Route path="/dorm-life" element={<DormLife />} />
             <Route path="/staff-workbench" element={<StaffWorkbench />} />
+            <Route path="/class-group" element={<ClassGroup />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

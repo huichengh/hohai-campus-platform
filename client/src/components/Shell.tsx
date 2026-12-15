@@ -4,6 +4,7 @@ import { JudgeGuide } from './JudgeGuide';
 import { PassCodeModal } from './PassCodeModal';
 import { AiDrawer } from './AiDrawer';
 import { AchievementModal } from './AchievementModal';
+import { BootSplash } from './BootSplash';
 import { Toasts } from './Toasts';
 import { APP_BUILD, APP_VERSION } from '../shared/version';
 import { cn } from '../shared/utils';
@@ -17,7 +18,7 @@ export function Shell() {
 
       <div
         className={cn(
-          'relative mx-auto flex h-[100dvh] w-full max-w-[420px] flex-col overflow-hidden bg-hohai-50',
+          'relative mx-auto flex h-[100dvh] w-full max-w-[420px] flex-col overflow-hidden bg-hohai-50 [transform:translateZ(0)]',
           'lg:h-[calc(100dvh-40px)] lg:max-h-[900px] lg:rounded-[42px] lg:border-[10px] lg:border-[#0B1B2B]',
           'lg:shadow-[0_50px_100px_-45px_rgba(11,27,43,0.65)]',
         )}
@@ -31,6 +32,7 @@ export function Shell() {
           <Outlet />
         </div>
         <BottomNav />
+        <BootSplash />
       </div>
 
       <PassCodeModal />
@@ -39,7 +41,7 @@ export function Shell() {
       <Toasts />
 
       <div className="fixed right-6 top-6 z-40 hidden items-center gap-2 rounded-full border border-white/70 bg-white/80 px-3 py-1.5 text-[10px] shadow-soft backdrop-blur lg:flex">
-        <span className="font-bold text-hohai-700">水之子</span>
+        <span className="font-bold text-hohai-700">水之子 Howave</span>
         <span className="tnum text-ink-400">v{APP_VERSION} · {APP_BUILD}</span>
       </div>
     </div>

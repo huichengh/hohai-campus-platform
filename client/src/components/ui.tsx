@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X, ChevronRight, ChevronLeft } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { cn } from '../shared/utils';
@@ -107,19 +108,30 @@ export function Segmented<T extends string>({
     <div className={cn('flex gap-1 overflow-x-auto hide-scrollbar rounded-xl bg-hohai-100/70 p-1', className)}>
       {options.map((opt) => {
         const active = opt.value === value;
+        const dense = options.length >= 4;
         return (
           <button
             key={opt.value}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'flex shrink-0 items-center justify-center gap-1 rounded-lg font-medium transition-all',
-              size === 'sm' ? 'px-2.5 py-1 text-[11px]' : 'flex-1 px-3 py-1.5 text-[12.5px]',
+              'flex shrink-0 items-center justify-center whitespace-nowrap rounded-lg font-medium transition-all',
+              dense
+                ? 'flex-1 gap-0.5 px-1.5 py-1.5 text-[11.5px]'
+                : size === 'sm'
+                  ? 'gap-1 px-2.5 py-1 text-[11px]'
+                  : 'flex-1 gap-1 px-3 py-1.5 text-[12.5px]',
               active ? 'bg-white text-hohai-700 shadow-sm' : 'text-ink-500',
             )}
           >
             {opt.label}
             {opt.badge !== undefined && (
-              <span className={cn('rounded-full px-1 text-[9px]', active ? 'bg-hohai-100 text-hohai-700' : 'bg-white/70 text-ink-400')}>
+              <span
+                className={cn(
+                  'rounded-full',
+                  dense ? 'shrink-0 px-1 text-[8.5px]' : 'px-1 text-[9px]',
+                  active ? 'bg-hohai-100 text-hohai-700' : 'bg-white/70 text-ink-400',
+                )}
+              >
                 {opt.badge}
               </span>
             )}
@@ -164,28 +176,6 @@ export function PrimaryButton({
   );
 }
 
-export function GhostIconButton({
-  children,
-  onClick,
-  className,
-  label,
-}: {
-  children: ReactNode;
-  onClick?: () => void;
-  className?: string;
-  label?: string;
-}) {
-  return (
-    <button
-      aria-label={label}
-      onClick={onClick}
-      className={cn('flex h-8 w-8 items-center justify-center rounded-full text-ink-500 transition active:scale-95', className)}
-    >
-      {children}
-    </button>
-  );
-}
-
 export function Sheet({
   open,
   onClose,
@@ -202,7 +192,7 @@ export function Sheet({
   maxHeight?: string;
 }) {
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[1100] flex items-end justify-center">
       <div className="absolute inset-0 animate-fadeIn bg-ink-900/45 backdrop-blur-[2px]" onClick={onClose} />
       <div
@@ -221,7 +211,8 @@ export function Sheet({
         <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-3">{children}</div>
         {footer && <div className="border-t border-hohai-50 bg-white px-4 pb-5 pt-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -237,7 +228,7 @@ export function Modal({
   className?: string;
 }) {
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[1150] flex items-center justify-center px-6">
       <div className="absolute inset-0 animate-fadeIn bg-ink-900/50 backdrop-blur-[2px]" onClick={onClose} />
       <div
@@ -247,7 +238,8 @@ export function Modal({
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -257,12 +249,15 @@ export function BackHeader({
   onBack,
   right,
   transparent,
+  bottom,
 }: {
   title: string;
   subtitle?: string;
   onBack: () => void;
   right?: ReactNode;
   transparent?: boolean;
+  /** 粘性头部底部插槽：与标题共用一个滚动隐藏容器 */
+  bottom?: ReactNode;
 }) {
   const { pathname } = useLocation();
   const { ref, visible } = useScrollHeaderVisible<HTMLDivElement>(pathname !== '/campus-map');
@@ -271,20 +266,23 @@ export function BackHeader({
     <div
       ref={ref}
       className={cn(
-        'sticky top-0 z-30 flex items-center gap-2 px-3 py-2.5 transition-transform duration-200 ease-out',
+        'sticky top-0 z-30 transition-transform duration-200 ease-out',
         visible ? 'translate-y-0' : '-translate-y-full pointer-events-none',
         transparent ? 'bg-transparent' : 'glass border-b border-white/60',
       )}
       style={{ paddingTop: 'calc(var(--app-safe-top) + 8px)' }}
     >
-      <button onClick={onBack} className="flex h-8 w-8 items-center justify-center rounded-full bg-white/80 text-ink-700 shadow-sm active:scale-95">
-        <ChevronLeft size={18} />
-      </button>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[15px] font-bold text-ink-900">{title}</div>
-        {subtitle && <div className="truncate text-[10.5px] text-ink-400">{subtitle}</div>}
+      <div className="flex items-center gap-2 px-3 pb-2.5">
+        <button onClick={onBack} className="flex h-8 w-8 items-center justify-center rounded-full bg-white/80 text-ink-700 shadow-sm active:scale-95">
+          <ChevronLeft size={18} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[15px] font-bold text-ink-900">{title}</div>
+          {subtitle && <div className="truncate text-[10.5px] text-ink-400">{subtitle}</div>}
+        </div>
+        {right}
       </div>
-      {right}
+      {bottom && <div className="px-3 pb-2">{bottom}</div>}
     </div>
   );
 }
@@ -303,36 +301,6 @@ export function ProgressBar({ value, color = '#004B97', className, height = 6 }:
   return (
     <div className={cn('w-full overflow-hidden rounded-full bg-hohai-100', className)} style={{ height }}>
       <div className="h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(100, Math.max(0, value))}%`, background: color }} />
-    </div>
-  );
-}
-
-export function ListRow({
-  icon,
-  title,
-  subtitle,
-  right,
-  onClick,
-  className,
-}: {
-  icon?: ReactNode;
-  title: string;
-  subtitle?: string;
-  right?: ReactNode;
-  onClick?: () => void;
-  className?: string;
-}) {
-  return (
-    <div
-      onClick={onClick}
-      className={cn('flex items-center gap-3 px-3.5 py-3', onClick && 'cursor-pointer active:bg-hohai-50/60', className)}
-    >
-      {icon && <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-600">{icon}</div>}
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-medium text-ink-800">{title}</div>
-        {subtitle && <div className="mt-0.5 truncate text-[11px] text-ink-400">{subtitle}</div>}
-      </div>
-      {right ?? <ChevronRight size={15} className="text-ink-300" />}
     </div>
   );
 }

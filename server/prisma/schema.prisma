@@ -1,4 +1,4 @@
-// 水之子 · 精简 11 张表（SQLite；扩展 JSON 字段统一 String 存取）
+// Howave · 精简 11 张表（SQLite；扩展 JSON 字段统一 String 存取）
 generator client {
   provider = "prisma-client-js"
 }

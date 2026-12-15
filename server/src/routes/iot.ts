@@ -106,8 +106,15 @@ export function createIotRouter(prisma: PrismaClient) {
 
   router.post('/webhook/:vendor', async (req, res) => {
     const { vendor } = req.params;
-    const secret = process.env.IOT_WEBHOOK_SECRET;
-    if (secret && req.header('x-iot-secret') !== secret) {
+    const secret = (process.env.IOT_WEBHOOK_SECRET ?? '').trim();
+    const placeholders = new Set(['', 'change-me', 'your-secret', 'example', 'test', 'xxx']);
+    /* 未配置有效密钥时直接拒绝回调，严禁跳过验签 */
+    if (!secret || placeholders.has(secret.toLowerCase())) {
+      log('warn', 'iot', 'Webhook 已拒绝：IOT_WEBHOOK_SECRET 未配置或仍为示例值');
+      res.status(503).json({ ok: false, error: 'Webhook 未启用：请先配置 IOT_WEBHOOK_SECRET' });
+      return;
+    }
+    if (req.header('x-iot-secret') !== secret) {
       res.status(401).json({ ok: false, error: '签名校验失败' });
       return;
     }
@@ -115,6 +122,11 @@ export function createIotRouter(prisma: PrismaClient) {
       const result = await adapter.handleWebhook(req.body);
       if (!result) {
         res.status(400).json({ ok: false, error: '回调数据缺少 orderId' });
+        return;
+      }
+      const allowedStatus: IotOrderStatus[] = ['pending', 'accepted', 'running', 'done', 'canceled'];
+      if (!allowedStatus.includes(result.status as IotOrderStatus)) {
+        res.status(400).json({ ok: false, error: 'status 枚举不合法' });
         return;
       }
       const record = await prisma.campusRecord.findUnique({ where: { id: result.orderId } });

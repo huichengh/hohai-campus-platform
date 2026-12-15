@@ -7,18 +7,41 @@ import OpenAI from 'openai';
 import { log } from '../lib/logger';
 
 const DEFAULT_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
-const DEFAULT_TEXT_MODEL = 'glm-4.7-flash';
-const DEFAULT_FALLBACK_MODEL = 'glm-z1-flash';
-const DEFAULT_VISION_MODEL = 'glm-4.6v-flash';
+const DEFAULT_TEXT_MODEL = 'glm-4-flash';
+const DEFAULT_FALLBACK_MODEL = 'glm-4.7-flash';
+const DEFAULT_VISION_MODEL = 'glm-4v-flash';
 
-/** 1 并发串行队列：免费额度下彻底避免 429 */
+/** 免费模型回退链去重：同一模型只尝试一次 */
+function modelChain(list: string[]): string[] {
+  return Array.from(new Set(list.filter(Boolean)));
+}
+
+/** 1 并发串行队列：免费额度下彻底避免 429，并提供排队上限与断开取消 */
 class SerialQueue {
   private tail: Promise<unknown> = Promise.resolve();
   private pending = 0;
+  private readonly max: number;
 
-  run<T>(task: () => Promise<T>): Promise<T> {
+  constructor(max: number) {
+    this.max = max;
+  }
+
+  run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    const fail = (code: string, message: string): Promise<T> =>
+      Promise.reject(Object.assign(new Error(message), { code }));
+    if (this.pending >= this.max) return fail('QUEUE_FULL', 'AI_QUEUE_FULL');
+    if (signal?.aborted) return fail('ABORTED', 'AI_ABORTED');
     this.pending += 1;
-    const exec = this.tail.then(task, task);
+    const exec = this.tail.then(
+      () => {
+        if (signal?.aborted) {
+          const err = Object.assign(new Error('AI_ABORTED'), { code: 'ABORTED' });
+          throw err;
+        }
+        return task();
+      },
+      () => task(),
+    );
     this.tail = exec.catch(() => undefined).then(() => {
       this.pending -= 1;
     });
@@ -30,7 +53,7 @@ class SerialQueue {
   }
 }
 
-const queue = new SerialQueue();
+const queue = new SerialQueue(15);
 
 export function queueSize(): number {
   return queue.size();
@@ -98,38 +121,59 @@ export interface ChatOutcome {
   attempts: number;
 }
 
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface ChatInput {
   prompt: string;
   system?: string;
   temperature?: number;
   maxTokens?: number;
+  /** 最近 10 轮对话历史（最多 20 条） */
+  history?: ChatMessage[];
+  signal?: AbortSignal;
 }
 
 export async function chatAI(input: ChatInput): Promise<ChatOutcome> {
   const c = config();
   if (!c.apiKey) throw new Error('AI_API_KEY 未配置');
+  if (input.prompt.length > 3000) throw new Error('prompt 过长');
+  if ((input.system ?? '').length > 1500) throw new Error('system 过长');
+  const history = (input.history ?? [])
+    .filter((m) => m.content.trim())
+    .slice(-20)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 1000) }));
 
   return queue.run(async () => {
-    const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 25000, maxRetries: 0 });
-    const models = [c.textModel, c.fallbackModel];
+    const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 30000, maxRetries: 0 });
+    // 优先使用环境变量配置的模型，未配置时默认 glm-4-flash
+    const models = modelChain([c.textModel, c.fallbackModel, 'glm-4-flash', 'glm-4.7-flash', 'glm-z1-flash']);
     let attempts = 0;
     let lastError = '';
 
     for (const model of models) {
       for (let i = 0; i < 2; i += 1) {
+        if (input.signal?.aborted) throw Object.assign(new Error('AI_ABORTED'), { code: 'ABORTED' });
         attempts += 1;
         try {
           const res = await client.chat.completions.create({
             model,
             messages: [
               ...(input.system ? [{ role: 'system' as const, content: input.system }] : []),
+              ...history,
               { role: 'user' as const, content: input.prompt },
             ],
-            temperature: input.temperature ?? 0.6,
-            max_tokens: input.maxTokens ?? 700,
+            temperature: input.temperature ?? 0.65,
+            max_tokens: input.maxTokens ?? 1200,
           });
-          const text = sanitizeAiText(res.choices[0]?.message?.content ?? '');
-          if (!text) throw new Error('empty completion');
+          const message = res.choices[0]?.message as
+            | { content?: string | null; reasoning_content?: string }
+            | undefined;
+          const text = sanitizeAiText(message?.content ?? '');
+          // 推理模型耗尽 token 只返回 reasoning_content 时跳过，换下一个模型
+          if (!text) throw new Error(message?.reasoning_content ? 'reasoning-only completion' : 'empty completion');
           log('info', 'ai', `模型 ${model} 调用成功`, { attempts });
           return { text, model, fallback: model !== c.textModel, attempts };
         } catch (err) {
@@ -140,7 +184,7 @@ export async function chatAI(input: ChatInput): Promise<ChatOutcome> {
       }
     }
     throw new Error(`AI 全部模型调用失败：${lastError}`);
-  });
+  }, input.signal);
 }
 
 export interface VisionOutcome {
@@ -157,32 +201,35 @@ export async function visionAI(prompt: string, imageDataUrl: string): Promise<Vi
 
   return queue.run(async () => {
     const client = new OpenAI({ apiKey: c.apiKey, baseURL: c.baseURL, timeout: 30000, maxRetries: 0 });
+    const models = modelChain([c.visionModel, 'glm-4.6v-flash', 'glm-4v-flash']);
     let attempts = 0;
     let lastError = '';
-    for (let i = 0; i < 2; i += 1) {
-      attempts += 1;
-      try {
-        const res = await client.chat.completions.create({
-          model: c.visionModel,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                { type: 'image_url', image_url: { url } },
-              ],
-            },
-          ],
-          temperature: 0.2,
-          max_tokens: 500,
-        });
-        const text = sanitizeAiText(res.choices[0]?.message?.content ?? '');
-        if (!text) throw new Error('empty vision completion');
-        return { text, model: c.visionModel, attempts };
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-        log('warn', 'ai', `视觉模型第 ${i + 1} 次失败：${lastError}`);
-        await sleep(isRateLimited(err) ? 1200 * (i + 1) : 400 * (i + 1));
+    for (const model of models) {
+      for (let i = 0; i < 2; i += 1) {
+        attempts += 1;
+        try {
+          const res = await client.chat.completions.create({
+            model,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url } },
+                ],
+              },
+            ],
+            temperature: 0.2,
+            max_tokens: 500,
+          });
+          const text = sanitizeAiText(res.choices[0]?.message?.content ?? '');
+          if (!text) throw new Error('empty vision completion');
+          return { text, model, attempts };
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          log('warn', 'ai', `视觉模型 ${model} 第 ${i + 1} 次失败：${lastError}`);
+          await sleep(isRateLimited(err) ? 1200 * (i + 1) : 400 * (i + 1));
+        }
       }
     }
     throw new Error(`视觉模型调用失败：${lastError}`);

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BadgeCheck,
@@ -19,6 +19,7 @@ import {
   Upload,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   BackHeader,
@@ -33,9 +34,13 @@ import {
   inputClass,
 } from '../components/ui';
 import { TimetableView } from '../components/TimetableView';
+import { CourseSearchBar } from '../components/CourseSearch';
+import { AolanApprovalList } from '../components/AolanApproval';
 import { MockInterview } from '../components/MockInterview';
 import { useApp } from '../store/AppProvider';
 import { CAMPUS_TABS, CAREER_INDUSTRIES, SLOT_TIMES, WEEKDAYS } from '../shared/constants';
+import { daysToExam } from '../shared/calendar';
+import { registerResourceBlob } from '../shared/fileDownload';
 import { cn, formatRelative } from '../shared/utils';
 import { chat, matchCourse, polishText } from '../services/aiClient';
 import {
@@ -52,17 +57,22 @@ import {
   downloadResource,
   hasKaoyanCheckinToday,
   isCareerJoined,
+  isGuest,
   joinAuditGroup,
   joinCareerTalk,
   kaoyanCheckIn,
   listAlumniReferrals,
   listApplications,
   listAuditGroups,
+  listCampusNotices,
   listCareer,
   listCourses,
   listMockInterviews,
+  listPendingRoomRequests,
   listResources,
   listTimetable,
+  publishCampusNotice,
+  reviewRoomRequest,
   teacherStats,
 } from '../services/dataService';
 import type {
@@ -70,6 +80,7 @@ import type {
   CareerItem,
   Course,
   ResourceItem,
+  SessionRole,
   TimetableSlot,
 } from '../shared/types';
 
@@ -94,17 +105,10 @@ const PICK_EXAMPLES = [
 const COMPLAINT_SAMPLE =
   '老师讲得太快了，作业又多，课件也不提前发，期末根本复习不完，真的有点受不了。';
 
-function daysToExam(): number {
-  const now = new Date();
-  let exam = new Date(now.getFullYear(), 11, 19);
-  if (exam.getTime() < now.getTime()) exam = new Date(now.getFullYear() + 1, 11, 19);
-  return Math.max(0, Math.ceil((exam.getTime() - now.getTime()) / 86400000));
-}
-
 export function Academics() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const { rev, bump, role, toast, setAiOpen, points } = useApp();
+  const { rev, bump, role, toast, setAiOpen, points, campusId, user } = useApp();
 
   const rawTab = params.get('tab') as AcademicsTab | null;
   const tab: AcademicsTab = rawTab && TAB_KEYS.includes(rawTab) ? rawTab : 'courses';
@@ -131,6 +135,9 @@ export function Academics() {
   const [guideText, setGuideText] = useState('');
   const [guideTip, setGuideTip] = useState('');
   const [guideLoading, setGuideLoading] = useState(false);
+  const guideSeqRef = useRef(0);
+  const writeSeqRef = useRef(0);
+  const pickSeqRef = useRef(0);
 
   const [writeTarget, setWriteTarget] = useState<Course | null>(null);
   const [writeDraft, setWriteDraft] = useState('');
@@ -141,6 +148,8 @@ export function Academics() {
   const [adviceText, setAdviceText] = useState('');
 
   const [workbenchOpen, setWorkbenchOpen] = useState(true);
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeDept, setNoticeDept] = useState('水利水电学院');
   const [expandId, setExpandId] = useState<string | null>(null);
 
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -148,17 +157,49 @@ export function Academics() {
   const [pickText, setPickText] = useState('');
   const [pickCourses, setPickCourses] = useState<Course[]>([]);
   const [pickLoading, setPickLoading] = useState(false);
+  const [highlightIds, setHighlightIds] = useState<string[]>([]);
+
+  /* 独立课表页「AI 选课」联动：带 pick=1 进入时直接打开选课抽屉 */
+  useEffect(() => {
+    if (params.get('pick') !== '1') return;
+    setPickerOpen(true);
+    const next = new URLSearchParams(params);
+    next.delete('pick');
+    setParams(next, { replace: true });
+  }, [params, setParams]);
 
   /* ------------------------------ 考研校招 ------------------------------ */
   const [careerCampus, setCareerCampus] = useState<'all' | string>('all');
   const [industry, setIndustry] = useState<CareerIndustry | '全部'>('全部');
   const [interviewTarget, setInterviewTarget] = useState<CareerItem | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const notices = useMemo(() => listCampusNotices(campusId), [rev, campusId]);
+  const roomRequests = useMemo(
+    () => (role === 'teacher' ? listPendingRoomRequests(campusId) : []),
+    [rev, role, campusId],
+  );
+
+  const publishNotice = () => {
+    const res = publishCampusNotice({ campusId, title: noticeTitle, dept: noticeDept });
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) {
+      setNoticeTitle('');
+      bump();
+    }
+  };
+
+  const reviewRoom = (recordId: string, approved: boolean) => {
+    const res = reviewRoomRequest(recordId, approved);
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) bump();
+  };
 
   /* ------------------------------ 资料 / 课表 ------------------------------ */
   const [uploadOpen, setUploadOpen] = useState(false);
   const [form, setForm] = useState({ title: '', course: '', type: 'PDF' });
   const [slotDetail, setSlotDetail] = useState<TimetableSlot | null>(null);
+  const [visibleSlots, setVisibleSlots] = useState<TimetableSlot[]>(slots);
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
 
   const [joined, setJoined] = useState<Record<string, boolean>>({});
   const joinedMap = useMemo(() => {
@@ -177,33 +218,40 @@ export function Academics() {
       toast('先写下你的选课需求，AI 再匹配', 'info');
       return;
     }
+    const seq = pickSeqRef.current + 1;
+    pickSeqRef.current = seq;
     setPickLoading(true);
     setPickText('');
     try {
       const [advice, matched] = await Promise.all([chat(q), matchCourse(q)]);
+      if (seq !== pickSeqRef.current) return;
       setPickText(advice.text);
       setPickCourses(matched.courses.length ? matched.courses : courses.slice(0, 3));
     } catch {
+      if (seq !== pickSeqRef.current) return;
       setPickText('AI 正在整理课程数据，先为你列出热度最高的三门课。');
       setPickCourses(courses.slice(0, 3));
     } finally {
-      setPickLoading(false);
+      if (seq === pickSeqRef.current) setPickLoading(false);
     }
   };
 
   const onGenerateGuide = async (course: Course) => {
+    const seq = guideSeqRef.current + 1;
+    guideSeqRef.current = seq;
     setGuideTarget(course);
     setGuideText('');
     setGuideTip('');
     setGuideLoading(true);
     try {
       const res = await polishText(course.aiGuide, 'course');
+      if (seq !== guideSeqRef.current) return;
       setGuideText(res.text);
       setGuideTip(res.tip);
     } catch {
-      setGuideText(course.aiGuide);
+      if (seq === guideSeqRef.current) setGuideText(course.aiGuide);
     } finally {
-      setGuideLoading(false);
+      if (seq === guideSeqRef.current) setGuideLoading(false);
     }
   };
 
@@ -212,13 +260,16 @@ export function Academics() {
       toast('先写几句真实体验，AI 再帮你润色', 'info');
       return;
     }
+    const seq = writeSeqRef.current + 1;
+    writeSeqRef.current = seq;
     setWriteLoading(true);
     try {
       const res = await polishText(writeDraft, 'course');
+      if (seq !== writeSeqRef.current) return;
       setWriteDraft(res.text);
       setWriteTip(res.tip);
     } finally {
-      setWriteLoading(false);
+      if (seq === writeSeqRef.current) setWriteLoading(false);
     }
   };
 
@@ -297,8 +348,43 @@ export function Academics() {
   };
 
   const submitUpload = () => {
+    if (isGuest()) {
+      toast('登录后可上传资料', 'error');
+      return;
+    }
+    if (uploadFiles.length > 0) {
+      const picked = uploadFiles.slice(0, 12);
+      picked.forEach((file) => {
+        const base = file.name.replace(/\.[^.]+$/, '');
+        const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+        const type =
+          ext === 'pdf' ? 'PDF' : ext === 'zip' || ext === 'rar' ? 'ZIP' : ext === 'ppt' || ext === 'pptx' ? 'PPT' : 'DOCX';
+        const size = file.size >= 1024 * 1024 ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : `${Math.round(file.size / 1024)} KB`;
+        const rec = addRecord(
+          'resource',
+          {
+            title: form.title.trim() ? `${form.title.trim()} · ${base}` : base,
+            course: form.course.trim() || '通识课程',
+            type,
+            size,
+            uploader: currentUser().name,
+            downloads: 0,
+            desc: '同学们上传的真实资料文件',
+            createdAt: new Date().toISOString(),
+          },
+          currentUser().homeCampusId,
+        );
+        registerResourceBlob(rec.id, URL.createObjectURL(file));
+      });
+      toast(`已批量上传 ${picked.length} 份资料，被下载时可获得 20% 积分分成`, 'success');
+      setUploadFiles([]);
+      setUploadOpen(false);
+      setForm({ title: '', course: '', type: 'PDF' });
+      bump();
+      return;
+    }
     if (!form.title.trim()) {
-      toast('请填写资料标题', 'error');
+      toast('请填写资料标题或选择真实文件', 'error');
       return;
     }
     addRecord(
@@ -375,7 +461,7 @@ export function Academics() {
                 >
                   <span className="flex items-center gap-1.5 text-[12px] font-bold text-hohai-800">
                     <BadgeCheck size={14} className="text-hohai-600" />
-                    教师工作台 · 张教授
+                    教师工作台 · {user.name}
                   </span>
                   <span className="rounded-full bg-hohai-700 px-2 py-[2px] text-[9px] font-semibold text-white">
                     {teacher.pendingAdvice} 条待阅
@@ -449,9 +535,81 @@ export function Academics() {
                         )}
                       </div>
                     </div>
+
+                    <div className="mt-2 rounded-xl bg-white px-2.5 py-2">
+                      <div className="flex items-center justify-between">
+                        <div className="text-[9.5px] font-semibold text-ink-600">空教室借用审批</div>
+                        <span className="text-[8.5px] text-ink-400">{roomRequests.length} 条待处理</span>
+                      </div>
+                      {roomRequests.length === 0 ? (
+                        <p className="mt-1 text-[8.5px] text-ink-300">本校区暂无待审批申请</p>
+                      ) : (
+                        <div className="mt-1.5 space-y-1.5">
+                          {roomRequests.slice(0, 3).map((r) => (
+                            <div key={r.recordId} className="flex items-center gap-1.5">
+                              <span className="min-w-0 flex-1 truncate text-[9px] text-ink-700">
+                                {r.room} · {r.applicant}
+                              </span>
+                              <button
+                                onClick={() => reviewRoom(r.recordId, true)}
+                                className="shrink-0 rounded bg-[#ECFDF5] px-1.5 py-[2px] text-[8px] font-bold text-[#0E6B4F] active:scale-95"
+                              >
+                                批准
+                              </button>
+                              <button
+                                onClick={() => reviewRoom(r.recordId, false)}
+                                className="shrink-0 rounded bg-[#FFF1F2] px-1.5 py-[2px] text-[8px] font-bold text-danger active:scale-95"
+                              >
+                                驳回
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-2 rounded-xl bg-white px-2.5 py-2">
+                      <div className="flex items-center justify-between">
+                        <div className="text-[9.5px] font-semibold text-ink-600">发布院级教学通知</div>
+                        <span className="text-[8px] text-ink-300">同步首页 / 奥蓝公告栏</span>
+                      </div>
+                      <div className="mt-1.5 flex gap-1.5">
+                        <input
+                          value={noticeDept}
+                          onChange={(e) => setNoticeDept(e.target.value)}
+                          placeholder="学院 / 部门"
+                          className={cn(inputClass, 'h-7 w-[86px] shrink-0 px-2 text-[9px]')}
+                        />
+                        <input
+                          value={noticeTitle}
+                          onChange={(e) => setNoticeTitle(e.target.value)}
+                          placeholder="通知标题"
+                          className={cn(inputClass, 'h-7 min-w-0 flex-1 px-2 text-[9px]')}
+                        />
+                        <button
+                          onClick={publishNotice}
+                          className="shrink-0 rounded-md bg-hohai-700 px-2 text-[9px] font-semibold text-white active:scale-95"
+                        >
+                          发布
+                        </button>
+                      </div>
+                      <div className="mt-1.5 space-y-1">
+                        {notices.slice(0, 2).map((n) => (
+                          <div key={n.id} className="truncate text-[8.5px] text-ink-400">
+                            · {n.dept} · {n.title}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </>
                 )}
               </Card>
+            )}
+
+            {role === 'teacher' && (
+              <div className="mt-2">
+                <AolanApprovalList campusId={campusId} />
+              </div>
             )}
 
             <div className="mt-2 space-y-2.5">
@@ -460,6 +618,8 @@ export function Academics() {
                   key={course.id}
                   course={course}
                   expanded={expandId === course.id}
+                  role={role}
+                  teacherName={user.name}
                   onToggle={() => setExpandId((prev) => (prev === course.id ? null : course.id))}
                   onGenerate={() => {
                     void onGenerateGuide(course);
@@ -492,7 +652,9 @@ export function Academics() {
                   </div>
                   <div className="mt-1 flex items-baseline gap-1">
                     <span className="tnum text-[30px] font-black leading-none">{daysToExam()}</span>
-                    <span className="text-[10px] text-white/80">天后 · 12 月 19 日</span>
+                    <span className="text-[10px] text-white/80">
+                      {daysToExam() === 0 ? '今日开考 · 12 月 19 日' : '天后 · 12 月 19 日'}
+                    </span>
                   </div>
                 </div>
                 <button
@@ -654,7 +816,14 @@ export function Academics() {
                 真题笔记 · 每次下载消耗 {RESOURCE_DOWNLOAD_COST} 浪花，其中 20% 分成给上传者
               </p>
               <button
-                onClick={() => setUploadOpen(true)}
+                onClick={() => {
+                  if (isGuest()) {
+                    toast('请先到「我的」完成统一认证登录', 'error');
+                    navigate('/profile');
+                    return;
+                  }
+                  setUploadOpen(true);
+                }}
                 className="flex shrink-0 items-center gap-1 rounded-lg bg-hohai-700 px-2.5 py-1.5 text-[10px] font-semibold text-white active:scale-95"
               >
                 <Upload size={11} />
@@ -709,11 +878,17 @@ export function Academics() {
 
         {tab === 'timetable' && (
           <div className="mt-2.5">
-            <div className="mb-2 flex items-center justify-between px-1">
+            <CourseSearchBar onAiPick={onAiPick} onHighlight={setHighlightIds} />
+            <div className="mb-2 mt-2 flex items-center justify-between px-1">
               <span className="text-[10px] text-ink-400">点击任意格子查看详情，可一键旁听或加入蹭课组队</span>
-              <span className="text-[9px] text-ink-300">{slots.length} 个节次</span>
+              <span className="text-[9px] text-ink-300">{visibleSlots.length} 个节次</span>
             </div>
-            <TimetableView slots={slots} onSelect={setSlotDetail} />
+            <TimetableView
+              slots={slots}
+              onSelect={setSlotDetail}
+              highlightIds={highlightIds}
+              onVisibleChange={setVisibleSlots}
+            />
 
             <SectionHeader
               className="mt-3"
@@ -812,7 +987,10 @@ export function Academics() {
       {/* AI 中性攻略 */}
       <Sheet
         open={Boolean(guideTarget)}
-        onClose={() => setGuideTarget(null)}
+        onClose={() => {
+          guideSeqRef.current += 1;
+          setGuideTarget(null);
+        }}
         title={`AI 润色通关攻略 · ${guideTarget?.name ?? ''}`}
       >
         <div className="flex items-start gap-1.5 rounded-xl bg-hohai-50 px-2.5 py-2">
@@ -835,7 +1013,10 @@ export function Academics() {
       {/* 写通关攻略 */}
       <Sheet
         open={Boolean(writeTarget)}
-        onClose={() => setWriteTarget(null)}
+        onClose={() => {
+          writeSeqRef.current += 1;
+          setWriteTarget(null);
+        }}
         title={`写通关攻略 · ${writeTarget?.name ?? ''}`}
         footer={
           <PrimaryButton className="w-full" icon={<Send size={13} />} onClick={submitGuide}>
@@ -911,6 +1092,35 @@ export function Academics() {
         }
       >
         <div className="space-y-2.5">
+          <Field label="真实文件（可多选）" hint="最多 12 份，自动识别文件名 / 格式 / 大小">
+            <input
+              type="file"
+              multiple
+              accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar"
+              onChange={(e) => setUploadFiles(Array.from(e.target.files ?? []).slice(0, 12))}
+              className="w-full rounded-lg border border-hohai-100 bg-white px-2 py-1.5 text-[9px] text-ink-500"
+            />
+            {uploadFiles.length > 0 && (
+              <div className="mt-1.5 space-y-1">
+                {uploadFiles.map((file, index) => (
+                  <div
+                    key={`${file.name}-${file.size}-${index}`}
+                    className="flex items-center gap-1.5 rounded-lg bg-hohai-50/70 px-2 py-1 text-[8.5px] text-ink-500"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                    <span className="shrink-0 text-ink-300">{Math.max(1, Math.round(file.size / 1024))} KB</span>
+                    <button
+                      onClick={() => setUploadFiles((prev) => prev.filter((_, idx) => idx !== index))}
+                      className="shrink-0 text-ink-300 active:scale-90"
+                      aria-label={`移除 ${file.name}`}
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Field>
           <Field label="资料标题">
             <input
               value={form.title}
@@ -975,16 +1185,22 @@ export function Academics() {
               </div>
             </div>
             <p className="mt-2 text-[9.5px] leading-relaxed text-ink-400">旁听不占学分，请提前与任课教师确认座位。</p>
-            <button
-              onClick={() => {
-                onJoinAudit(slotDetail);
-                setSlotDetail(null);
-              }}
-              className="mt-3 flex w-full items-center justify-center gap-1 rounded-xl hohai-gradient py-2.5 text-[12px] font-semibold text-white active:scale-[0.98]"
-            >
-              <Users size={13} />
-              加入蹭课组队
-            </button>
+            {slotDetail.slotType === 'course' ? (
+              <button
+                onClick={() => {
+                  onJoinAudit(slotDetail);
+                  setSlotDetail(null);
+                }}
+                className="mt-3 flex w-full items-center justify-center gap-1 rounded-xl hohai-gradient py-2.5 text-[12px] font-semibold text-white active:scale-[0.98]"
+              >
+                <Users size={13} />
+                加入蹭课组队
+              </button>
+            ) : (
+              <p className="mt-3 rounded-xl bg-hohai-50 px-3 py-2 text-center text-[9.5px] text-ink-400">
+                该节次为宣讲会 / 社团 / 考试，不参与蹭课组队
+              </p>
+            )}
           </>
         )}
       </Sheet>
@@ -1044,15 +1260,19 @@ function FilterChip({
 function CourseCard({
   course,
   expanded,
+  role,
   onToggle,
   onGenerate,
   onWrite,
   onAdvice,
   onClaim,
   onAdopt,
+  teacherName,
 }: {
   course: Course;
   expanded: boolean;
+  role: SessionRole;
+  teacherName: string;
   onToggle: () => void;
   onGenerate: () => void;
   onWrite: () => void;
@@ -1181,7 +1401,7 @@ function CourseCard({
         </button>
       </div>
 
-      {course.feedbacksJson.length > 0 && (
+      {role === 'teacher' && course.teacher === teacherName && course.feedbacksJson.length > 0 && (
         <div className="mt-2 rounded-xl border border-dashed border-hohai-200 bg-white p-2">
           <div className="flex items-center justify-between gap-1">
             <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-ink-600">
@@ -1220,7 +1440,7 @@ function CourseCard({
           )}
         </div>
       )}
-      {!course.claimed && (
+      {role === 'teacher' && !course.claimed && (
         <button
           onClick={onClaim}
           className="mt-2 w-full rounded-lg border border-dashed border-hohai-200 py-1.5 text-[9px] font-semibold text-hohai-600 active:scale-[0.99]"
@@ -1308,17 +1528,19 @@ function CareerCard({
       </div>
 
       <div className="mt-2 flex gap-2">
-        <button
-          onClick={onJoin}
-          disabled={joined}
-          className={cn(
-            'flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-[10.5px] font-semibold active:scale-[0.98]',
-            joined ? 'bg-[#ECFDF5] text-[#0E6B4F]' : 'bg-hohai-700 text-white',
-          )}
-        >
-          {joined ? <Check size={12} /> : <CalendarDays size={12} />}
-          {joined ? '已加入课表' : '加入我的课表'}
-        </button>
+        {isTalk && (
+          <button
+            onClick={onJoin}
+            disabled={joined}
+            className={cn(
+              'flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-[10.5px] font-semibold active:scale-[0.98]',
+              joined ? 'bg-[#ECFDF5] text-[#0E6B4F]' : 'bg-hohai-700 text-white',
+            )}
+          >
+            {joined ? <Check size={12} /> : <CalendarDays size={12} />}
+            {joined ? '已加入课表' : '加入我的课表'}
+          </button>
+        )}
         {!isTalk && (
           <button
             onClick={onApply}

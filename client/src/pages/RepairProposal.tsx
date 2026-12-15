@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BadgeCheck, ChevronRight, FileText, ImagePlus, MapPin, Plus, Sparkles, ThumbsUp, WashingMachine, X } from 'lucide-react';
+import { BadgeCheck, ChevronRight, FileText, HeartPulse, ImagePlus, MapPin, Phone, Plus, ShieldCheck, Sparkles, ThumbsUp, WashingMachine, X } from 'lucide-react';
 import {
   BackHeader,
   Card,
@@ -17,7 +17,7 @@ import { HohaiPattern } from '../components/HohaiPattern';
 import { CAMPUS_NAME, cn, compressImage, formatRelative } from '../shared/utils';
 import { createProposal, listAllProposals, listProposals, supportProposal } from '../services/dataService';
 import { polishText } from '../services/aiClient';
-import type { ProposalAndRepair, ProposalStatus } from '../shared/types';
+import type { CampusId, ProposalAndRepair, ProposalStatus } from '../shared/types';
 
 type TabKind = 'repair' | 'proposal';
 
@@ -35,9 +35,28 @@ const STATUS_META: Record<ProposalStatus, { label: string; color: string; bg: st
   done: { label: '已完成', color: '#0E9F6E', bg: '#ECFDF5' },
 };
 
+/** 三校区 24 小时安全守护：校内短号一键拨号，仅展示公开应急信息 */
+const SAFETY_GUARD: Record<CampusId, { guard: string; clinic: string; psych: string }> = {
+  jiangning: {
+    guard: '西门警务室 · 校内短号 8110',
+    clinic: '校医院门诊楼（急诊 24h）· 8120',
+    psych: '大学生活动中心 3 层 · 8130',
+  },
+  xikanglu: {
+    guard: '主校门警务室 · 校内短号 8110',
+    clinic: '校医院门诊楼（急诊 24h）· 8120',
+    psych: '闻天馆 1 层心理中心 · 8130',
+  },
+  changzhou: {
+    guard: '南门警务室 · 校内短号 8110',
+    clinic: '后勤服务楼校医院（急诊 24h）· 8120',
+    psych: '图书馆 2 层心理中心 · 8130',
+  },
+};
+
 export function RepairProposal() {
   const navigate = useNavigate();
-  const { campusId, rev, bump, toast, user, showAchievement } = useApp();
+  const { campusId, rev, bump, toast, user, role, showAchievement } = useApp();
   const [tab, setTab] = useState<TabKind>('repair');
   const [scope, setScope] = useState<'campus' | 'all'>('campus');
   const [open, setOpen] = useState(false);
@@ -49,6 +68,7 @@ export function RepairProposal() {
   const [images, setImages] = useState<string[]>([]);
   const [polish, setPolish] = useState<{ text: string; tip: string; source: string } | null>(null);
   const [polishing, setPolishing] = useState(false);
+  const [safetyOpen, setSafetyOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const all = useMemo(
@@ -58,15 +78,16 @@ export function RepairProposal() {
   const list = all.filter((p) => p.kind === tab);
   const doneList = all.filter((p) => p.status === 'done');
 
-  const onFile = async (file?: File) => {
-    if (!file) return;
-    if (images.length >= 3) {
-      toast('最多上传 3 张现场图片', 'info');
+  const onFiles = async (files: File[]) => {
+    if (!files.length) return;
+    const room = 9 - images.length;
+    if (room <= 0) {
+      toast('最多上传 9 张现场图片', 'info');
       return;
     }
     try {
-      const small = await compressImage(file, 360);
-      setImages((prev) => [...prev, small]);
+      const smalls = await Promise.all(files.slice(0, room).map((file) => compressImage(file, 320)));
+      setImages((prev) => [...prev, ...smalls].slice(0, 9));
     } catch {
       toast('图片压缩失败，请换一张试试', 'error');
     }
@@ -137,6 +158,11 @@ export function RepairProposal() {
         right={
           <button
             onClick={() => {
+              if (role === 'guest') {
+                toast('请先到「我的」完成统一认证登录', 'error');
+                navigate('/profile');
+                return;
+              }
               setForm({ kind: tab, location: '', content: '' });
               setImages([]);
               setPolish(null);
@@ -165,6 +191,62 @@ export function RepairProposal() {
           <Tag color="#004B97" bg="#EAF3FB">直达</Tag>
           <ChevronRight size={13} className="shrink-0 text-ink-300" />
         </button>
+
+        {/* 三校区 24h 安全守护 */}
+        <div className="mb-2 overflow-hidden rounded-xl bg-white shadow-sm">
+          <button
+            onClick={() => setSafetyOpen((v) => !v)}
+            className="flex w-full items-center gap-2 px-3 py-2 active:scale-[0.99]"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FEF2F2] text-[#BE123C]">
+              <ShieldCheck size={15} />
+            </span>
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block text-[11.5px] font-semibold text-ink-800">24h 校园安全守护</span>
+              <span className="block truncate text-[9px] text-ink-400">
+                {CAMPUS_NAME[campusId]}保卫处 · 校医院急诊 · 心理中心
+              </span>
+            </span>
+            <ChevronRight
+              size={13}
+              className={cn('shrink-0 text-ink-300 transition-transform', safetyOpen && 'rotate-90')}
+            />
+          </button>
+          {safetyOpen && (
+            <div className="space-y-1.5 border-t border-hohai-50 px-3 py-2">
+              {[
+                { icon: ShieldCheck, label: '保卫处值班', detail: SAFETY_GUARD[campusId].guard, tel: '8110' },
+                { icon: HeartPulse, label: '校医院急诊', detail: SAFETY_GUARD[campusId].clinic, tel: '8120' },
+                { icon: Phone, label: '心理健康中心', detail: SAFETY_GUARD[campusId].psych, tel: '8130' },
+              ].map((row) => (
+                <a
+                  key={row.label}
+                  href={`tel:${row.tel}`}
+                  className="flex items-center gap-2 rounded-lg bg-hohai-50/70 px-2 py-1.5 active:scale-[0.99]"
+                >
+                  <row.icon size={12} className="shrink-0 text-hohai-600" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[10px] font-semibold text-ink-700">{row.label}</span>
+                    <span className="block truncate text-[8.5px] text-ink-400">{row.detail}</span>
+                  </span>
+                  <span className="shrink-0 rounded-md bg-white px-1.5 py-[3px] text-[8.5px] font-semibold text-hohai-700">
+                    拨号
+                  </span>
+                </a>
+              ))}
+              <button
+                onClick={() => navigate('/campus-map')}
+                className="flex w-full items-center justify-center gap-1 rounded-lg bg-white py-1.5 text-[9.5px] font-semibold text-hohai-700 ring-1 ring-hohai-100 active:scale-[0.99]"
+              >
+                <MapPin size={11} />
+                在互动地图查看位置
+              </button>
+              <p className="text-[8px] leading-relaxed text-ink-300">
+                仅展示公开应急信息，紧急情况请优先拨打 110 / 120 并同步联系保卫处。
+              </p>
+            </div>
+          )}
+        </div>
 
         {/* 已落地成果墙 */}
         <div>
@@ -366,7 +448,7 @@ export function RepairProposal() {
           <div>
             <div className="mb-1 flex items-center justify-between">
               <span className="text-[11.5px] font-semibold text-ink-600">现场图片</span>
-              <span className="text-[10px] text-ink-400">{images.length}/3 · 自动压缩至 360px</span>
+              <span className="text-[10px] text-ink-400">{images.length}/9 · 自动压缩至 320px</span>
             </div>
             <div className="flex gap-2">
               {images.map((src, i) => (
@@ -380,7 +462,7 @@ export function RepairProposal() {
                   </button>
                 </div>
               ))}
-              {images.length < 3 && (
+              {images.length < 9 && (
                 <button
                   onClick={() => fileRef.current?.click()}
                   className="flex h-16 w-16 flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-hohai-200 bg-hohai-50/60 text-hohai-500"
@@ -394,9 +476,10 @@ export function RepairProposal() {
               ref={fileRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
               onChange={(e) => {
-                void onFile(e.target.files?.[0]);
+                void onFiles(Array.from(e.target.files ?? []));
                 e.target.value = '';
               }}
             />

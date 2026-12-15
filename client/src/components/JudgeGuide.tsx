@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BookOpenCheck, ChevronLeft, ChevronRight, Compass, MapPinned, RotateCcw, Send, UtensilsCrossed } from 'lucide-react';
-import { useApp } from '../store/AppProvider';
 import { resetAllData } from '../services/dataService';
 import { APP_BUILD, APP_VERSION } from '../shared/version';
 import { cn } from '../shared/utils';
@@ -10,14 +9,13 @@ const STEPS = [
   { icon: UtensilsCrossed, label: '智慧干饭闭环', desc: '拥挤度 + 自选菜牌 + 积分', to: '/canteen' },
   { icon: Send, label: '本命菜定向推送', desc: '切后勤端一键推送 → 学生铃铛 +1', to: '/canteen/self-select' },
   { icon: BookOpenCheck, label: '课程百科三赢', desc: '认领 · 考核结构 · 私密建议', to: '/academics?tab=courses' },
-  { icon: MapPinned, label: '互动地图印章', desc: '真实经纬度 + 海宝 + 4 印章', to: '/campus-map' },
+  { icon: MapPinned, label: '互动地图印章', desc: '9 大标志性地标集章 + 海宝伴游', to: '/campus-map' },
   { icon: Compass, label: '校园共创金点子', desc: '四步进度 + 联名附议', to: '/repair-proposal' },
 ];
 
 export function JudgeGuide() {
   const [collapsed, setCollapsed] = useState(false);
   const navigate = useNavigate();
-  const { toast } = useApp();
 
   if (collapsed) {
     return (
@@ -90,7 +88,7 @@ export function JudgeGuide() {
         </button>
 
         <div className="mt-2 flex items-center justify-between border-t border-hohai-50 pt-2 text-[8.5px] text-ink-400">
-          <span>水之子 ShuiZhiZi</span>
+          <span>水之子 Howave</span>
           <span className="tnum">v{APP_VERSION} · {APP_BUILD}</span>
         </div>
         <div className="mt-1 text-[8px] text-ink-300">PC 宽屏专属 · 手机端自动隐藏</div>

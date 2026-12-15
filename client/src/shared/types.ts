@@ -1,4 +1,4 @@
-/** 水之子 · 全站共享类型（前端本地引擎与后端 Prisma 模型保持同构） */
+/** 水之子 Howave · 全站共享类型（前端本地引擎与后端 Prisma 模型保持同构） */
 
 export type CampusId = 'jiangning' | 'xikanglu' | 'changzhou';
 /** 三端角色枚举：学生 / 后勤服务（食堂 + 宿管 + 物业）/ 教师 */
@@ -64,6 +64,8 @@ export interface User {
   college: string;
   avatarSkin: number;
   createdAt: string;
+  /** 班级职务：仅具备职务的班委可发起班级通知 / 投票 / 接龙 */
+  classDuty?: '班长' | '学委' | '团支书';
 }
 
 export interface Canteen {
@@ -115,6 +117,8 @@ export interface AppNotification {
   body: string;
   kind: 'dish' | 'system' | 'welfare' | 'academic' | 'proposal' | 'dorm';
   refId?: string;
+  /** 精确目标页：消息中心点击后优先跳转 */
+  route?: string;
   read: boolean;
   createdAt: string;
 }
@@ -177,6 +181,8 @@ export interface ClubActivity {
   time: string;
   place: string;
   signups: string[];
+  /** 现场打卡名单：报名 + 打卡后才解锁活动认可投票 */
+  checkedIn?: string[];
 }
 
 export interface Club {
@@ -406,6 +412,15 @@ export interface ResourceItem {
   createdAt: string;
 }
 
+export interface AttachmentItem {
+  id: string;
+  name: string;
+  ext: string;
+  sizeLabel: string;
+  kind: 'image' | 'doc';
+  thumbUrl?: string;
+}
+
 export interface AolanReq {
   id: string;
   type: string;
@@ -413,13 +428,16 @@ export interface AolanReq {
   status: string;
   time: string;
   note: string;
+  attachments?: AttachmentItem[];
+  targetUserId?: string;
+  targetName?: string;
 }
 
 export interface DormBill {
   id: string;
   month: string;
   electricity: number;
-  water: number;
+  water?: number;
   total: number;
   paid: boolean;
 }
@@ -429,7 +447,7 @@ export interface DormInfo {
   building: string;
   room: string;
   electricity: number;
-  water: number;
+  water?: number;
   balance: number;
   bills: DormBill[];
 }
@@ -457,6 +475,8 @@ export interface DeviceStatus {
   building: string;
   status: 'online' | 'maintain';
   updatedAt: string;
+  /** 有未结束的 running 订单时，返回该订单的结束时间（实时占用态） */
+  occupiedUntil?: string;
 }
 
 export interface StaffStats {
@@ -493,9 +513,12 @@ export interface SearchHit {
   icon: string;
 }
 
-export interface RankRow {
-  rank: number;
-  building: string;
-  points: number;
-  campusId: CampusId;
+export interface SearchHit {
+  id: string;
+  title: string;
+  subtitle: string;
+  group: string;
+  route: string;
+  campusId?: CampusId;
+  icon: string;
 }

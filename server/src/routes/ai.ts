@@ -13,23 +13,58 @@ export function createAiRouter(): Router {
   });
 
   router.post('/chat', async (req, res) => {
-    const body = (req.body ?? {}) as { prompt?: unknown; system?: unknown };
-    const prompt = str(body.prompt);
-    const system = str(body.system) || undefined;
-    if (!prompt.trim()) {
-      res.status(400).json({ ok: false, error: 'prompt 不能为空' });
-      return;
-    }
-    if (!aiStatus().configured) {
-      res.status(503).json({ ok: false, error: 'AI_API_KEY 未配置，请前端使用本地引擎', fallback: 'local' });
-      return;
-    }
     try {
-      const result = await chatAI({ prompt, system });
-      res.json({ ok: true, text: result.text, model: result.model, fallback: result.fallback, attempts: result.attempts });
+      const body = (req.body ?? {}) as { prompt?: unknown; system?: unknown; history?: unknown };
+      const prompt = str(body.prompt);
+      const system = str(body.system).slice(0, 1500) || undefined;
+      const history = Array.isArray(body.history)
+        ? body.history
+            .filter((m) => Boolean(m && typeof m === 'object'))
+            .map((raw) => {
+              const item = raw as { role?: unknown; content?: unknown };
+              return {
+                role: item.role === 'assistant' ? ('assistant' as const) : ('user' as const),
+                content: str(item.content).slice(0, 1000),
+              };
+            })
+            .filter((m) => m.content.trim())
+            .slice(-20)
+        : [];
+      if (!prompt.trim()) {
+        res.status(400).json({ ok: false, error: 'prompt 不能为空' });
+        return;
+      }
+      if (prompt.length > 3000) {
+        res.status(400).json({ ok: false, error: 'prompt 不能超过 3000 字' });
+        return;
+      }
+      if (!aiStatus().configured) {
+        res.status(503).json({ ok: false, error: 'AI_API_KEY 未配置，请前端使用本地引擎', fallback: 'local' });
+        return;
+      }
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.on('close', onClose);
+      try {
+        const result = await chatAI({ prompt, system, history, signal: controller.signal });
+        res.json({ ok: true, text: result.text, model: result.model, fallback: result.fallback, attempts: result.attempts });
+      } catch (err) {
+        const code = (err as { code?: string } | null)?.code;
+        if (code === 'ABORTED') return;
+        if (code === 'QUEUE_FULL') {
+          res.status(503).json({ ok: false, error: 'AI 服务繁忙，请稍后重试', fallback: 'local' });
+          return;
+        }
+        log('error', 'ai', 'AI 调用最终失败', String(err));
+        res.status(502).json({ ok: false, error: 'AI 服务暂不可用，请回退本地引擎', fallback: 'local' });
+      } finally {
+        res.off('close', onClose);
+      }
     } catch (err) {
-      log('error', 'ai', 'AI 调用最终失败', String(err));
-      res.status(502).json({ ok: false, error: 'AI 服务暂不可用，请回退本地引擎', fallback: 'local' });
+      log('error', 'ai', '请求体解析失败', String(err));
+      res.status(400).json({ ok: false, error: '请求体格式不正确' });
     }
   });
 

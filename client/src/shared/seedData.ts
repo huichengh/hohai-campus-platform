@@ -23,13 +23,18 @@ import type {
   PointLog,
   ProposalAndRepair,
   ResourceItem,
-  RoleId,
   SessionRole,
   ShopStoreId,
   TimetableSlot,
   User,
   WelfareItem,
 } from './types';
+
+export interface UserAssets {
+  stamps: string[];
+  achievements: string[];
+  skins: number[];
+}
 
 export interface LocalDb {
   schema: number;
@@ -51,6 +56,8 @@ export interface LocalDb {
   stamps: string[];
   achievements: string[];
   skus: number[];
+  /** 按账号隔离的印章 / 成就 / 海宝皮肤 */
+  userAssets?: Record<string, UserAssets>;
   session: {
     role: SessionRole;
     userId: string;
@@ -91,11 +98,14 @@ function ago(minutes: number): string {
   return new Date(Date.now() - minutes * MIN).toISOString();
 }
 
-/** 相对今天偏移 n 天的日期（YYYY-MM-DD），保证演示数据永不过期 */
+/** 相对今天偏移 n 天的日期（YYYY-MM-DD），按本地年月日拼接，避免 UTC 跨天偏移 */
 function dayOffset(n: number): string {
   const d = new Date();
   d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 const img = (id: string, w = 480) =>
@@ -168,6 +178,7 @@ export function createSeed(): LocalDb {
       studentNo: '2024010101',
       college: '水利水电学院',
       avatarSkin: 0,
+      classDuty: '班长',
       createdAt: ago(60 * 24 * 200),
     },
     {
@@ -361,7 +372,7 @@ export function createSeed(): LocalDb {
       id: 'p4',
       userId: 'user_student_1',
       amount: 10,
-      reason: '点亮文化印章 · 叠翠干饭王',
+      reason: '点亮地标印章 · 1915 初心',
       kind: 'stamp',
       campusId: 'jiangning',
       createdAt: ago(60 * 30),
@@ -656,7 +667,7 @@ export function createSeed(): LocalDb {
       content: '今天 10:00 左右在博学楼 201 遗失，充电宝上贴了 1915 校徽贴纸，麻烦捡到的同学联系我，必有重谢。',
       images: [IMG.item],
       authorId: 'u_other3',
-      authorName: '一只水之子',
+      authorName: '一只小海宝',
       tags: ['寻物'],
       likes: 8,
       likedBy: [],
@@ -735,7 +746,7 @@ export function createSeed(): LocalDb {
       kind: 'club',
       scope: 'all',
       campusId: 'xikanglu',
-      title: '河海杂志社 × 水之子 文创沙龙：把校刊做成一件小物',
+      title: '河海杂志社 × 水之子文创沙龙：把校刊做成一件小物',
       content: '本周五 18:30 在西康路图书馆报告厅，编辑团队分享《河海青年》秋季号选题与文创打样过程，现场可体验烫金徽章。',
       images: [IMG.book],
       authorId: 'u_other7',
@@ -1874,11 +1885,13 @@ export function createSeed(): LocalDb {
       kind: 'carpool',
       campusId: 'jiangning',
       payload: {
-        route: '江宁 → 南京南站',
-        time: '今天 17:30',
+        from: '江宁校区',
+        to: '南京南站',
+        date: dayOffset(1),
+        time: '08:30',
         seats: 2,
-        price: 15,
-        contact: '微信 haibaotongxue',
+        note: '可带行李箱 · AA 车费',
+        publisherName: '林溪',
       },
       createdAt: ago(40),
     },
@@ -1887,11 +1900,13 @@ export function createSeed(): LocalDb {
       kind: 'carpool',
       campusId: 'xikanglu',
       payload: {
-        route: '西康路 → 禄口机场',
-        time: '明天 06:00',
+        from: '西康路校区',
+        to: '禄口机场',
+        date: dayOffset(1),
+        time: '06:00',
         seats: 3,
-        price: 35,
-        contact: '微信 xk_fly',
+        note: '赶早班机，建议提前 10 分钟到校门',
+        publisherName: '周唯',
       },
       createdAt: ago(120),
     },
@@ -1900,11 +1915,13 @@ export function createSeed(): LocalDb {
       kind: 'carpool',
       campusId: 'changzhou',
       payload: {
-        route: '常州 → 金坛站',
-        time: '今天 19:10',
+        from: '常州校区',
+        to: '金坛站',
+        date: dayOffset(2),
+        time: '19:10',
         seats: 3,
-        price: 8,
-        contact: '微信 cz_station',
+        note: 'AA 车费 · 可放大件行李',
+        publisherName: '沈知远',
       },
       createdAt: ago(60 * 3),
     },
@@ -2007,10 +2024,10 @@ export function createSeed(): LocalDb {
       userId: 'user_student_1',
       payload: {
         id: 'cg_demo_1',
-        groupName: '2024 级水文 3 班',
+        groupName: '2024 级水利水电工程 2 班',
         title: '期末复习资料统计接龙',
-        need: 12,
-        confirmed: 8,
+        need: 36,
+        confirmed: 32,
         deadline: '今晚 22:00',
         campusId: 'jiangning',
       },
@@ -2023,14 +2040,46 @@ export function createSeed(): LocalDb {
       userId: 'user_student_1',
       payload: {
         id: 'cg_demo_2',
-        groupName: '2024 级水文 3 班',
+        groupName: '2024 级水利水电工程 2 班',
         title: '寒假返乡车次接龙',
-        need: 10,
-        confirmed: 10,
+        need: 36,
+        confirmed: 36,
         deadline: '已截止',
         campusId: 'jiangning',
       },
       createdAt: ago(60),
+    },
+    {
+      id: 'rec_class_3',
+      kind: 'class_group' as const,
+      campusId: 'xikanglu' as CampusId,
+      userId: 'user_student_1',
+      payload: {
+        id: 'cg_demo_3',
+        groupName: '2024 级水文与水资源工程 1 班',
+        title: '水文测验实习分组确认',
+        need: 30,
+        confirmed: 21,
+        deadline: '明天 12:00',
+        campusId: 'xikanglu',
+      },
+      createdAt: ago(55),
+    },
+    {
+      id: 'rec_class_4',
+      kind: 'class_group' as const,
+      campusId: 'changzhou' as CampusId,
+      userId: 'user_student_1',
+      payload: {
+        id: 'cg_demo_4',
+        groupName: '2024 级智慧水利 1 班',
+        title: '智慧水利创新项目组队接龙',
+        need: 28,
+        confirmed: 19,
+        deadline: '本周五 18:00',
+        campusId: 'changzhou',
+      },
+      createdAt: ago(50),
     },
     {
       id: 'rec_wallet_1',
@@ -2213,7 +2262,7 @@ export function createSeed(): LocalDb {
     {
       id: 'w6',
       title: '帖子置顶卡（24 小时）',
-      brand: '水之子',
+      brand: '水之子 Howave',
       zone: 'utility',
       price: 0,
       originalPrice: 3,
@@ -2226,8 +2275,8 @@ export function createSeed(): LocalDb {
     },
     {
       id: 'w7',
-      title: '海宝 Live2D 皮肤 · 1915 纪念蓝披风',
-      brand: '水之子',
+      title: '海宝皮肤 · 1915 纪念蓝披风',
+      brand: '水之子 Howave',
       zone: 'utility',
       price: 0,
       originalPrice: 12,
@@ -2241,8 +2290,8 @@ export function createSeed(): LocalDb {
     },
     {
       id: 'w8',
-      title: '海宝 Live2D 皮肤 · 河海足球战袍',
-      brand: '水之子',
+      title: '海宝皮肤 · 河海足球战袍',
+      brand: '水之子 Howave',
       zone: 'utility',
       price: 0,
       originalPrice: 18,
@@ -2256,8 +2305,8 @@ export function createSeed(): LocalDb {
     },
     {
       id: 'w9',
-      title: '海宝 Live2D 皮肤 · 江宁防风衣',
-      brand: '水之子',
+      title: '海宝皮肤 · 江宁防风衣',
+      brand: '水之子 Howave',
       zone: 'utility',
       price: 0,
       originalPrice: 18,
@@ -2271,8 +2320,8 @@ export function createSeed(): LocalDb {
     },
     {
       id: 'w10',
-      title: '海宝 Live2D 皮肤 · 毕业季学士服',
-      brand: '水之子',
+      title: '海宝皮肤 · 毕业季学士服',
+      brand: '水之子 Howave',
       zone: 'utility',
       price: 0,
       originalPrice: 28,
@@ -2291,12 +2340,11 @@ export function createSeed(): LocalDb {
     building: '3号楼',
     room: '408',
     electricity: 32.6,
-    water: 8.4,
-    balance: 46.2,
+    balance: 152.4,
     bills: [
-      { id: 'b1', month: '2026-11', electricity: 86.4, water: 21.6, total: 108, paid: true },
-      { id: 'b2', month: '2026-10', electricity: 74.2, water: 18.9, total: 93.1, paid: true },
-      { id: 'b3', month: '2026-09', electricity: 68.5, water: 16.2, total: 84.7, paid: true },
+      { id: 'b1', month: '2026-11', electricity: 86.4, total: 47.5, paid: false },
+      { id: 'b2', month: '2026-10', electricity: 74.2, total: 40.8, paid: true },
+      { id: 'b3', month: '2026-09', electricity: 68.5, total: 37.7, paid: true },
     ],
   };
 
@@ -2320,6 +2368,9 @@ export function createSeed(): LocalDb {
     stamps: [],
     achievements: [],
     skus: [0],
+    userAssets: {
+      user_student_1: { stamps: [], achievements: [], skins: [0] },
+    },
     session: {
       role: 'student',
       userId: 'user_student_1',

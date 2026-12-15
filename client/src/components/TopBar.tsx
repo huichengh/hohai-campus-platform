@@ -20,7 +20,7 @@ import { Sheet } from './ui';
 import { logger } from '../services/logger';
 
 export function TopBar() {
-  const { campusId, switchCampus, unread, setPasscodeOpen, setAiOpen, toast } = useApp();
+  const { campusId, switchCampus, unread, user, setPasscodeOpen, setAiOpen, toast } = useApp();
   const navigate = useNavigate();
   const [campusOpen, setCampusOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -76,8 +76,8 @@ export function TopBar() {
           </button>
 
           <div className="select-none justify-self-center px-1 text-center leading-none">
-            <div className="whitespace-nowrap text-[13px] font-black tracking-[0.14em] text-white">水之子</div>
-            <div className="mt-[3px] whitespace-nowrap text-[6.5px] tracking-[0.24em] text-white/55">SHUIZHIZI</div>
+            <div className="whitespace-nowrap text-[13.5px] font-black tracking-[0.14em] text-white">水之子</div>
+            <div className="mt-[3px] text-[7px] font-bold tracking-[0.26em] text-white/65">HOWAVE</div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 justify-self-end">
@@ -180,7 +180,7 @@ export function TopBar() {
 
       <Sheet open={campusOpen} onClose={() => setCampusOpen(false)} title="校区切换 · 模拟定位">
         <p className="mb-2 rounded-xl bg-hohai-50 px-3 py-2 text-[10.5px] leading-relaxed text-ink-500">
-          首次打开默认展示江宁校区，不会自动弹 GPS 授权。切换仅影响浏览范围，不会修改你的常驻宿舍（{CAMPUS_SHORT[campusId]}）。
+          首次打开默认展示江宁校区，不会自动弹 GPS 授权。切换仅影响浏览范围，不会修改你的常驻宿舍（{CAMPUS_SHORT[user.homeCampusId]}）。
         </p>
         <div className="space-y-1.5">
           {CAMPUS_LIST.map((c) => (

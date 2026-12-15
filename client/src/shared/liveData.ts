@@ -1,7 +1,6 @@
 /** 校内实时数据模拟层：AI 余座预测、校巴倒计时、电单车余量、拥挤度趋势 */
 
-import type { CampusId, CrowdingLevel } from './types';
-import { CAMPUS_GEO } from './campusGeoConfig';
+import type { CampusId } from './types';
 
 function hash(n: number): number {
   const x = Math.sin(n * 127.1) * 43758.5453;
@@ -101,15 +100,19 @@ export function getBusRoutes(campusId: CampusId): BusRoute[] {
   return common[campusId];
 }
 
+/** 每校区固定 5 个常用骑行片区：不依赖地图地标数据 */
+const BIKE_AREAS: Record<CampusId, string[]> = {
+  jiangning: ['图书馆东侧', '博学楼北门', '叠翠山食堂', '东门广场', '7 号楼'],
+  xikanglu: ['图书馆门前', '闻天馆西侧', '金水餐厅', '主校门东侧', '1 号楼'],
+  changzhou: ['中心图书馆', '中央书院', '金坛一食堂', '南门广场', '6 号楼'],
+};
+
 export function getBikeCounts(campusId: CampusId): { total: number; areas: { name: string; count: number }[] } {
   const h = hourNow();
-  const areas = CAMPUS_GEO[campusId].landmarks
-    .filter((l) => ['canteen', 'teaching', 'library', 'gate', 'dorm'].includes(l.category))
-    .slice(0, 6)
-    .map((l, i) => ({
-      name: l.name,
-      count: Math.max(0, Math.round(8 + hash(i + h) * 26 - (h > 11 && h < 13 ? 8 : 0))),
-    }));
+  const areas = BIKE_AREAS[campusId].map((name, i) => ({
+    name,
+    count: Math.max(0, Math.round(8 + hash(i + h) * 26 - (h > 11 && h < 13 ? 8 : 0))),
+  }));
   return { total: areas.reduce((s, a) => s + a.count, 0), areas };
 }
 
@@ -144,14 +147,4 @@ export function getCampusWeather(campusId: CampusId): CampusWeather {
     alert: strongWind ? '沿湖阵风较大，骑行与电动车注意横风' : '风力平稳，合适步行上课',
     updatedAt: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
   };
-}
-
-export function crowdingForecast(level: CrowdingLevel): { time: string; value: number }[] {
-  const base = level === 'busy' ? 82 : level === 'medium' ? 55 : 26;
-  return [
-    { time: '现在', value: base },
-    { time: '+15min', value: Math.min(98, base + (level === 'free' ? 12 : 6)) },
-    { time: '+30min', value: Math.max(12, base - 8) },
-    { time: '+45min', value: Math.max(10, base - 18) },
-  ];
 }

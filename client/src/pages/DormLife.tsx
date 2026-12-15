@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ArrowRight,
   BadgeCheck,
-  CheckCircle2,
   ChevronRight,
   Coffee,
-  Droplets,
   FileText,
   Lightbulb,
   Megaphone,
@@ -14,7 +11,6 @@ import {
   Receipt,
   Timer,
   Trophy,
-  UtensilsCrossed,
   Wallet,
   WashingMachine,
   Zap,
@@ -36,7 +32,6 @@ import { useApp } from '../store/AppProvider';
 import { CAMPUS_NAME, cn, formatRelative } from '../shared/utils';
 import { DORM_NOTICE_META } from '../shared/constants';
 import {
-  completeIotOrder,
   countPrintCoupons,
   dormRanking,
   getDorm,
@@ -46,6 +41,7 @@ import {
   payDormBill,
   placeIotOrder,
   rechargeDorm,
+  sendDormReminder,
   usePrintCoupon,
 } from '../services/dataService';
 import type { DeviceStatus, IotOrder } from '../shared/types';
@@ -88,7 +84,7 @@ function deviceStatusTag(device: DeviceStatus) {
 export function DormLife() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { campusId, rev, bump, toast } = useApp();
+  const { campusId, rev, bump, toast, role } = useApp();
   const dorm = useMemo(() => getDorm(), [rev]);
   const ranking = useMemo(() => dormRanking(dorm.campusId), [dorm.campusId, rev]);
   const notices = useMemo(() => listDormNotices(dorm.campusId, dorm.building), [dorm.campusId, dorm.building, rev]);
@@ -107,6 +103,7 @@ export function DormLife() {
   const [washerTarget, setWasherTarget] = useState<DeviceStatus | null>(null);
   const [washerService, setWasherService] = useState(WASHER_SERVICES[2].key);
   const [selfClean, setSelfClean] = useState(false);
+  const [emptyWatched, setEmptyWatched] = useState<Record<string, boolean>>({});
 
   const [printerTargetId, setPrinterTargetId] = useState('');
   const [printFile, setPrintFile] = useState('');
@@ -130,41 +127,53 @@ export function DormLife() {
   const coffeeOrders = useMemo(() => listMyIotOrders(campusId, 'coffee'), [rev, campusId]);
 
   const elecPercent = Math.min(100, Math.round((dorm.electricity / 60) * 100));
-  const waterPercent = Math.min(100, Math.round((dorm.water / 15) * 100));
   const idx = ranking.findIndex((r) => r.building === dorm.building);
   const start = Math.max(0, Math.min(ranking.length - 5, (idx < 0 ? 0 : idx) - 2));
   const nearby = ranking.slice(start, start + 5);
 
-  /* 洗衣机 / 咖啡制作倒计时到点自动完成并提醒 */
+  /* 打印机 / 咖啡机默认选中首台在线设备，初始化与设备列表变化时都生效 */
+  useEffect(() => {
+    const firstOnlineId = (list: DeviceStatus[]) =>
+      (list.find((d) => d.status === 'online') ?? list[0])?.id ?? '';
+    setPrinterTargetId((prev) =>
+      prev && printers.some((p) => p.id === prev && p.status === 'online') ? prev : firstOnlineId(printers),
+    );
+    setCoffeeTargetId((prev) =>
+      prev && coffees.some((c) => c.id === prev && c.status === 'online') ? prev : firstOnlineId(coffees),
+    );
+  }, [printers, coffees]);
+
+  /* 洗衣机 / 咖啡制作倒计时刷新；到点完单由 AppProvider 全局 5 秒定时器统一处理 */
   useEffect(() => {
     const timer = window.setInterval(() => setTick(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    washerOrders.forEach((order) => {
-      if (order.status !== 'done' && order.endsAt && new Date(order.endsAt).getTime() <= tick) {
-        completeIotOrder(order.orderId, '洗衣机已完成', `「${order.detail ?? '洗衣'}」已完成，请及时取出衣物。`);
-        toast('洗衣机已完成，请及时取出衣物', 'success');
-        bump();
-      }
-    });
-    coffeeOrders.forEach((order) => {
-      if (order.status !== 'done' && order.endsAt && new Date(order.endsAt).getTime() <= tick) {
-        completeIotOrder(order.orderId, '咖啡已制作完成', `取杯码 ${order.pickupCode ?? ''}，请到吧台取杯。`);
-        toast(`咖啡已完成，取杯码 ${order.pickupCode ?? ''}`, 'success');
-        bump();
-      }
-    });
-  }, [tick, washerOrders, coffeeOrders, bump, toast]);
+  const runningSince = (orders: IotOrder[]) =>
+    new Map(
+      orders
+        .filter((o) => o.status !== 'done' && o.endsAt && new Date(o.endsAt).getTime() > tick)
+        .map((o) => [o.deviceId, o]),
+    );
+  const activeWashers = runningSince(washerOrders);
+
+  /** 设备物理占用：listDevices 已结合全站 running 订单计算 occupiedUntil */
+  const deviceBusy = (device: DeviceStatus) =>
+    Boolean(device.occupiedUntil && new Date(device.occupiedUntil).getTime() > tick);
+  const busyLeft = (device: DeviceStatus) =>
+    device.occupiedUntil ? Math.max(0, Math.ceil((new Date(device.occupiedUntil).getTime() - tick) / 1000)) : 0;
 
   const onRecharge = () => {
-    const value = Number(amount);
-    if (!value || value <= 0) {
-      toast('请输入有效的充值金额', 'error');
+    const value = Math.round(Number(amount) * 100) / 100;
+    if (!Number.isFinite(value) || value < 1) {
+      toast('单次充值金额不少于 1 元', 'error');
       return;
     }
-    const res = rechargeDorm(Math.round(value * 10) / 10);
+    if (value > 2000) {
+      toast('单次充值金额不超过 2000 元', 'error');
+      return;
+    }
+    const res = rechargeDorm(value);
     toast(res.message, res.ok ? 'success' : 'error');
     if (res.ok) {
       setRechargeOpen(false);
@@ -178,10 +187,29 @@ export function DormLife() {
     if (res.ok) bump();
   };
 
+  const watchEmptyWasher = (deviceId: string) => {
+    const res = sendDormReminder('empty');
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) {
+      setEmptyWatched((m) => ({ ...m, [deviceId]: true }));
+      bump();
+    }
+  };
+
+  const remindLeftClothes = () => {
+    const res = sendDormReminder('left');
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) bump();
+  };
+
   const submitWasher = () => {
     if (!washerTarget) return;
     if (washerTarget.status === 'maintain') {
       toast('该洗衣机正在维护，请选择其他空闲机器', 'error');
+      return;
+    }
+    if (activeWashers.has(washerTarget.id) || deviceBusy(washerTarget)) {
+      toast('该洗衣机正在使用中，请等待本次洗涤完成', 'error');
       return;
     }
     const service = WASHER_SERVICES.find((s) => s.key === washerService) ?? WASHER_SERVICES[2];
@@ -195,15 +223,17 @@ export function DormLife() {
       status: 'running',
       endsAt,
     });
-    toast(res.ok ? `已支付 ¥${total.toFixed(1)}，洗衣机启动成功` : res.message, res.ok ? 'success' : 'error');
-    if (res.ok) {
-      setWasherTarget(null);
-      setSelfClean(false);
-      bump();
-    }
+    void res.then((result) => {
+      toast(result.ok ? `已支付 ¥${total.toFixed(1)}，洗衣机启动成功` : result.message, result.ok ? 'success' : 'error');
+      if (result.ok) {
+        setWasherTarget(null);
+        setSelfClean(false);
+        bump();
+      }
+    });
   };
 
-  const submitPrint = () => {
+  const submitPrint = async () => {
     const target = printerTarget;
     if (!target) return;
     if (!printFile) {
@@ -215,22 +245,23 @@ export function DormLife() {
       return;
     }
     const copies = Math.max(1, Math.min(20, Number(printCopies) || 1));
-    const code = `P-${String(Math.floor(1000 + Math.random() * 9000))}`;
     const detail = `${printFile} · ${printColor === 'bw' ? '黑白' : '彩印'} · ${printDuplex === 'double' ? '双面' : '单面'} × ${copies} 份`;
-    const couponUsed = useCoupon && printCoupons > 0 ? usePrintCoupon() : false;
-    const res = placeIotOrder({
+    const wantCoupon = useCoupon && printCoupons > 0;
+    // 先远程确认下单成功，再核销打印券，避免设备异常白扣券
+    const res = await placeIotOrder({
       campusId,
       deviceId: target.id,
-      amount: couponUsed ? 0 : copies * (printColor === 'color' ? 0.5 : 0.1),
-      detail: couponUsed ? `${detail} · 打印券核销` : detail,
-      pickupCode: code,
+      amount: wantCoupon ? 0 : copies * (printColor === 'color' ? 0.5 : 0.1),
+      detail: wantCoupon ? `${detail} · 打印券核销` : detail,
       status: 'accepted',
+      endsAt: new Date(Date.now() + 15 * 1000).toISOString(),
     });
     if (!res.ok) {
       toast(res.message, 'error');
       return;
     }
-    toast(`${couponUsed ? '已核销免费打印券，' : ''}取件码 ${code}，请到 ${target.building} 取件`, 'success');
+    const couponUsed = wantCoupon ? usePrintCoupon() : false;
+    toast(`${couponUsed ? '已核销免费打印券，' : ''}已确认发送打印 · 请在打印机直接取纸`, 'success');
     setPrintFile('');
     setUseCoupon(false);
     bump();
@@ -243,20 +274,24 @@ export function DormLife() {
       toast('该咖啡机正在维护，请选择其他教学楼点位', 'error');
       return;
     }
+    if (deviceBusy(target)) {
+      toast('该咖啡机正在制作中，请稍候再下单', 'error');
+      return;
+    }
     const drink = COFFEE_DRINKS.find((d) => d.key === coffeeDrink) ?? COFFEE_DRINKS[1];
-    const code = `C-${String(Math.floor(1 + Math.random() * 899)).padStart(3, '0')}`;
     const sugarText = coffeeSugar === 'none' ? '无糖' : coffeeSugar === 'half' ? '半糖' : '全糖';
     const res = placeIotOrder({
       campusId,
       deviceId: target.id,
       amount: drink.price,
       detail: `${drink.label} · ${coffeeTemp === 'ice' ? '冰' : '热'} · ${sugarText}`,
-      pickupCode: code,
       status: 'running',
       endsAt: new Date(Date.now() + 90 * 1000).toISOString(),
     });
-    toast(res.ok ? `已下单 ${drink.label}，取杯码 ${code}` : res.message, res.ok ? 'success' : 'error');
-    if (res.ok) bump();
+    void res.then((result) => {
+      toast(result.ok ? `已下单 ${drink.label}，制作完成后请直接取杯` : result.message, result.ok ? 'success' : 'error');
+      if (result.ok) bump();
+    });
   };
 
   const renderOrderProgress = (order: IotOrder, label: string) => {
@@ -282,13 +317,15 @@ export function DormLife() {
         subtitle={`${CAMPUS_NAME[dorm.campusId]} · ${dorm.building} ${dorm.room}`}
         onBack={() => navigate(-1)}
         right={
-          <button
-            onClick={() => setRechargeOpen(true)}
-            className="flex items-center gap-1 rounded-lg bg-hohai-700 px-2.5 py-1.5 text-[10.5px] font-semibold text-white active:scale-95"
-          >
-            <Wallet size={12} />
-            充值
-          </button>
+          role === 'student' ? (
+            <button
+              onClick={() => setRechargeOpen(true)}
+              className="flex items-center gap-1 rounded-lg bg-hohai-700 px-2.5 py-1.5 text-[10.5px] font-semibold text-white active:scale-95"
+            >
+              <Wallet size={12} />
+              充值
+            </button>
+          ) : undefined
         }
       />
 
@@ -335,14 +372,40 @@ export function DormLife() {
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'utility', label: '水电与洗衣' },
+            { value: 'utility', label: '电费与洗衣' },
             { value: 'print', label: '云打印' },
             { value: 'coffee', label: '教学楼咖啡' },
           ]}
         />
 
-        {tab === 'utility' && (
-          <div className="mt-2.5">
+        {tab === 'utility' &&
+          (role !== 'student' ? (
+            <Card className="mt-2.5 p-4">
+              <div className="flex items-center gap-1.5 text-[12px] font-bold text-ink-800">
+                <Wallet size={14} className="text-hohai-600" />
+                宿舍电费仅学生本人可用
+              </div>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-ink-500">
+                为保护学生账户隐私，教师 / 后勤 / 游客不可查看或代缴学生宿舍电费。你可以继续使用云打印与教学楼咖啡，或切换到学生端查看。
+              </p>
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => setTab('print')}
+                  className="rounded-xl bg-hohai-50 py-2 text-[10.5px] font-semibold text-hohai-700 active:scale-[0.99]"
+                >
+                  去云打印
+                </button>
+                <button
+                  onClick={() => setTab('coffee')}
+                  className="rounded-xl bg-[#FFF7EC] py-2 text-[10.5px] font-semibold text-[#B45309] active:scale-[0.99]"
+                >
+                  去教学楼咖啡
+                </button>
+              </div>
+              <p className="mt-2 text-[8.5px] text-ink-300">需要查看电费请到「我的」切换为学生端 · 海宝同学</p>
+            </Card>
+          ) : (
+            <div className="mt-2.5">
             <Card
               className="relative overflow-hidden rounded-2xl border-0 p-3.5 text-white shadow-md"
               style={{ background: 'linear-gradient(135deg, #004B97 0%, #00A6D6 100%)' }}
@@ -351,7 +414,7 @@ export function DormLife() {
               <div className="relative z-10">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[9.5px] text-white/70">宿舍水电 · 与门禁楼栋一致</div>
+                    <div className="text-[9.5px] text-white/70">宿舍电费 · 与门禁楼栋一致</div>
                     <div className="mt-1 text-[19px] font-black leading-tight">
                       {dorm.building} {dorm.room}
                     </div>
@@ -363,35 +426,16 @@ export function DormLife() {
                   </div>
                 </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="mt-3 grid grid-cols-1 gap-2">
                   <div className="rounded-xl bg-white/12 px-2.5 py-2">
                     <div className="flex items-center gap-1 text-[9px] text-white/75">
-                      <Zap size={10} /> 电费余量
+                      <Zap size={10} /> 剩余电量
                     </div>
                     <div className="tnum mt-0.5 text-[15px] font-black leading-none">
                       {dorm.electricity.toFixed(1)}
                       <span className="ml-0.5 text-[8.5px] font-medium text-white/70">kWh</span>
                     </div>
                     <ProgressBar value={elecPercent} color="#FFD9A8" height={4} className="mt-1.5" />
-                  </div>
-                  <div className="rounded-xl bg-white/12 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[9px] text-white/75">
-                      <Droplets size={10} /> 水费余量
-                    </div>
-                    <div className="tnum mt-0.5 text-[15px] font-black leading-none">
-                      {dorm.water.toFixed(1)}
-                      <span className="ml-0.5 text-[8.5px] font-medium text-white/70">m³</span>
-                    </div>
-                    <ProgressBar value={waterPercent} color="#BFE8FF" height={4} className="mt-1.5" />
-                  </div>
-                </div>
-
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  <div className="rounded-lg bg-white/10 px-2 py-1.5 text-[9px] text-white/75">
-                    澡堂排队 <b className="ml-1 text-white">约 4 人</b>
-                  </div>
-                  <div className="rounded-lg bg-white/10 px-2 py-1.5 text-[9px] text-white/75">
-                    吹风机 <b className="ml-1 text-[#BFF7D9]">3/4 可用</b>
                   </div>
                 </div>
 
@@ -400,7 +444,7 @@ export function DormLife() {
                   className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg bg-white py-2 text-[11px] font-semibold text-hohai-700 active:scale-[0.99]"
                 >
                   <Wallet size={12} />
-                  在线充值，30 秒到账
+                  在线充值电费，30 秒到账
                 </button>
               </div>
             </Card>
@@ -412,7 +456,10 @@ export function DormLife() {
               icon={<WashingMachine size={13} className="text-hohai-600" />}
             />
             <Card className="divide-y divide-hohai-50">
-              {washers.map((device) => (
+              {washers.map((device) => {
+                const running = deviceBusy(device);
+                const leftSec = busyLeft(device);
+                return (
                 <div key={device.id} className="flex items-center gap-2 px-3 py-2.5">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-hohai-50 text-hohai-600">
                     <WashingMachine size={15} />
@@ -421,22 +468,39 @@ export function DormLife() {
                     <div className="truncate text-[11px] font-semibold text-ink-800">{device.building}</div>
                     <div className="mt-0.5 flex items-center gap-1 text-[8.5px] text-ink-400">
                       {deviceStatusTag(device)}
-                      <span>{device.status === 'online' ? '空闲可用' : '师傅维护中'}</span>
+                      {running ? (
+                        <>
+                          <Tag color="#B45309" bg="#FFF7E6">使用中</Tag>
+                          <span className="tnum">{mmss(leftSec)}</span>
+                        </>
+                      ) : (
+                        <span>{device.status === 'online' ? '空闲可用' : '师傅维护中'}</span>
+                      )}
                     </div>
                   </div>
-                  <button
-                    onClick={() => {
-                      setWasherTarget(device);
-                      setWasherService('standard');
-                      setSelfClean(false);
-                    }}
-                    disabled={device.status === 'maintain'}
-                    className="shrink-0 rounded-md bg-hohai-700 px-2 py-1 text-[9px] font-semibold text-white active:scale-95 disabled:opacity-40"
-                  >
-                    下单洗衣
-                  </button>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <button
+                      onClick={() => {
+                        setWasherTarget(device);
+                        setWasherService('standard');
+                        setSelfClean(false);
+                      }}
+                      disabled={device.status === 'maintain' || running}
+                      className="rounded-md bg-hohai-700 px-2 py-1 text-[9px] font-semibold text-white active:scale-95 disabled:opacity-40"
+                    >
+                      {running ? '使用中' : '下单洗衣'}
+                    </button>
+                    <button
+                      onClick={() => watchEmptyWasher(device.id)}
+                      disabled={!!emptyWatched[device.id]}
+                      className="rounded-md px-1 py-0.5 text-[8px] font-medium text-hohai-600 active:scale-95 disabled:text-ink-300"
+                    >
+                      {emptyWatched[device.id] ? '已开启提醒 ✓' : '空机提醒'}
+                    </button>
+                  </div>
                 </div>
-              ))}
+                );
+              })}
             </Card>
 
             {washerOrders.length > 0 && (
@@ -453,12 +517,18 @@ export function DormLife() {
                     {renderOrderProgress(order, order.status === 'done' ? '已完成' : '剩余时间')}
                   </div>
                 ))}
+                <button
+                  onClick={remindLeftClothes}
+                  className="mt-1.5 w-full rounded-lg bg-white py-1.5 text-[9px] font-semibold text-hohai-700 ring-1 ring-hohai-100 active:scale-[0.99]"
+                >
+                  洗完未取 · 匿名温和提醒
+                </button>
               </Card>
             )}
 
             <SectionHeader
               className="mt-4"
-              title="水电账单"
+              title="宿舍电费账单"
               subtitle="近 3 个月 · 缴费后余额实时扣减"
               icon={<Receipt size={13} className="text-hohai-600" />}
             />
@@ -470,9 +540,7 @@ export function DormLife() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="text-[11px] font-semibold text-ink-800">{bill.month} 账单</div>
-                    <div className="mt-0.5 text-[8.5px] text-ink-400">
-                      电 {bill.electricity.toFixed(1)} kWh · 水 {bill.water.toFixed(1)} m³
-                    </div>
+                    <div className="mt-0.5 text-[8.5px] text-ink-400">电 {bill.electricity.toFixed(1)} kWh</div>
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="tnum text-[11.5px] font-black text-ink-900">¥{bill.total.toFixed(1)}</div>
@@ -547,7 +615,7 @@ export function DormLife() {
               </button>
             </Card>
           </div>
-        )}
+          ))}
 
         {tab === 'print' && (
           <div className="mt-2.5 space-y-2.5">
@@ -557,7 +625,7 @@ export function DormLife() {
                 云打印下单
               </div>
               <p className="mt-1 text-[9px] leading-relaxed text-ink-400">
-                {CAMPUS_NAME[campusId]} · 支持宿舍楼大厅与图书馆自助打印机，下单后凭 6 位取件码到点位取件。
+                {CAMPUS_NAME[campusId]} · 支持宿舍楼大厅与图书馆自助打印机，确认后直接到打印机取纸。
               </p>
 
               <div className="mt-2 space-y-1.5">
@@ -650,8 +718,14 @@ export function DormLife() {
                 </span>
               </button>
 
-              <PrimaryButton className="mt-2.5 w-full" onClick={submitPrint} icon={<Printer size={14} />}>
-                确认打印并生成取件码
+              <PrimaryButton
+                className="mt-2.5 w-full"
+                onClick={() => {
+                  void submitPrint();
+                }}
+                icon={<Printer size={14} />}
+              >
+                确认打印
               </PrimaryButton>
             </Card>
 
@@ -664,12 +738,9 @@ export function DormLife() {
                   <div key={order.orderId} className="mt-1.5 rounded-xl bg-hohai-50/70 px-2.5 py-2">
                     <div className="flex items-center justify-between">
                       <span className="truncate text-[9.5px] text-ink-600">{order.detail}</span>
-                      <span className="tnum shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[11px] font-black text-hohai-700">
-                        {order.pickupCode}
-                      </span>
                     </div>
                     <div className="mt-1 flex items-center justify-between text-[8.5px] text-ink-400">
-                      <span>{order.status === 'done' ? '已完成取件' : '待取件 · 打印机大厅自取'}</span>
+                      <span>{order.status === 'done' ? '已完成取纸' : '已确认发送打印 · 请在打印机直接取纸'}</span>
                       <span>{formatRelative(order.createdAt)}</span>
                     </div>
                   </div>
@@ -687,28 +758,34 @@ export function DormLife() {
                 教学楼咖啡
               </div>
               <p className="mt-1 text-[9px] leading-relaxed text-ink-400">
-                {CAMPUS_NAME[campusId]} · 咖啡机状态与后勤工作台维护开关实时联动，下单后生成取杯码与制作进度。
+                {CAMPUS_NAME[campusId]} · 咖啡机状态与后勤工作台维护开关实时联动，下单后直接查看制作进度。
               </p>
 
               <div className="mt-2 space-y-1.5">
-                {coffees.map((device) => (
+                {coffees.map((device) => {
+                  const running = deviceBusy(device);
+                  const leftSec = busyLeft(device);
+                  return (
                   <button
                     key={device.id}
                     onClick={() => setCoffeeTargetId(device.id)}
-                    disabled={device.status === 'maintain'}
+                    disabled={device.status === 'maintain' || !!running}
                     className={cn(
-                      'flex w-full items-center gap-2 rounded-xl border px-2.5 py-2 text-left disabled:opacity-50',
+                      'flex w-full items-center gap-2 rounded-xl border px-2.5 py-2 text-left disabled:opacity-60',
                       coffeeTarget?.id === device.id ? 'border-hohai-500 bg-hohai-50' : 'border-hohai-100 bg-white',
                     )}
                   >
                     <Coffee size={14} className="shrink-0 text-[#B45309]" />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[10.5px] font-semibold text-ink-800">{device.building}</span>
-                      <span className="mt-0.5 block text-[8.5px] text-ink-400">现磨 · 约 90 秒出杯</span>
+                      <span className="mt-0.5 block text-[8.5px] text-ink-400">
+                        {running ? `使用中 · 剩余 ${mmss(leftSec)}` : '现磨 · 约 90 秒出杯'}
+                      </span>
                     </span>
-                    {deviceStatusTag(device)}
+                    {running ? <Tag color="#B45309" bg="#FFF7E6">使用中</Tag> : deviceStatusTag(device)}
                   </button>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="mt-2 grid grid-cols-2 gap-2">
@@ -748,7 +825,7 @@ export function DormLife() {
               </div>
 
               <PrimaryButton className="mt-2.5 w-full" onClick={submitCoffee} icon={<Coffee size={14} />}>
-                确认下单并生成取杯码
+                确认下单
               </PrimaryButton>
             </Card>
 
@@ -761,11 +838,8 @@ export function DormLife() {
                   <div key={order.orderId} className="mt-1.5 rounded-xl bg-[#FFFBF3] px-2.5 py-2">
                     <div className="flex items-center justify-between">
                       <span className="truncate text-[9.5px] text-ink-600">{order.detail}</span>
-                      <span className="tnum shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[11px] font-black text-[#B45309]">
-                        {order.pickupCode}
-                      </span>
                     </div>
-                    {renderOrderProgress(order, order.status === 'done' ? '已完成，请取杯' : '制作进度')}
+                    {renderOrderProgress(order, order.status === 'done' ? '制作完成 · 请直接取杯' : '制作进度')}
                   </div>
                 ))}
               </Card>
@@ -819,7 +893,7 @@ export function DormLife() {
       <Sheet
         open={rechargeOpen}
         onClose={() => setRechargeOpen(false)}
-        title="宿舍水电充值"
+        title="宿舍电费充值"
         footer={
           <PrimaryButton className="w-full" onClick={onRecharge} icon={<Wallet size={14} />}>
             确认充值 ¥{Number(amount) || 0}
@@ -828,11 +902,9 @@ export function DormLife() {
       >
         <div className="space-y-3">
           <div className="rounded-xl bg-hohai-50 px-3 py-2.5">
-            <div className="text-[9.5px] text-ink-400">当前账户余额</div>
+            <div className="text-[9.5px] text-ink-400">当前电费账户余额</div>
             <div className="tnum text-[22px] font-black leading-tight text-hohai-700">¥{dorm.balance.toFixed(1)}</div>
-            <div className="mt-0.5 text-[8.5px] text-ink-400">
-              电 {dorm.electricity.toFixed(1)} kWh · 水 {dorm.water.toFixed(1)} m³
-            </div>
+            <div className="mt-0.5 text-[8.5px] text-ink-400">剩余电量 {dorm.electricity.toFixed(1)} kWh</div>
           </div>
           <div className="grid grid-cols-4 gap-2">
             {PRESETS.map((v) => (
@@ -848,12 +920,14 @@ export function DormLife() {
               </button>
             ))}
           </div>
-          <Field label="充值金额（元）" hint="支持 0.1 元精度">
+          <Field label="充值金额（元）" hint="单次 1 ~ 2000 元，支持两位小数">
             <input
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               type="number"
               min={1}
+              max={2000}
+              step={0.01}
               className={inputClass}
               placeholder="输入充值金额"
             />

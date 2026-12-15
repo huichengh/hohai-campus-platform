@@ -8,9 +8,12 @@ import { getDailyBrief } from '../services/dailyBrief';
 /** 首页单行早报胶囊：默认折叠，绝不挤占首屏 */
 export function DailyBriefPill() {
   const navigate = useNavigate();
-  const { campusId, rev } = useApp();
+  const { campusId, rev, user, role } = useApp();
   const [open, setOpen] = useState(false);
-  const brief = useMemo(() => getDailyBrief(campusId), [campusId, rev]);
+  const brief = useMemo(
+    () => getDailyBrief(campusId, user.id, role, user.homeCampusId),
+    [campusId, rev, user.id, role, user.homeCampusId],
+  );
 
   return (
     <>
@@ -64,8 +67,11 @@ export function DailyBriefPill() {
 /** AI 百事通抽屉顶部同步展示的紧凑早报 */
 export function DailyBriefStrip() {
   const navigate = useNavigate();
-  const { campusId, rev, setAiOpen } = useApp();
-  const brief = useMemo(() => getDailyBrief(campusId), [campusId, rev]);
+  const { campusId, rev, setAiOpen, user, role } = useApp();
+  const brief = useMemo(
+    () => getDailyBrief(campusId, user.id, role, user.homeCampusId),
+    [campusId, rev, user.id, role, user.homeCampusId],
+  );
 
   return (
     <div className="rounded-xl bg-white/90 px-2.5 py-2 shadow-soft">

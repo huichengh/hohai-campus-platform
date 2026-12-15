@@ -3,41 +3,21 @@
  * 不写入页面 DOM，不在界面渲染任何日志内容。
  */
 
-import { devLog } from '../shared/devLog';
-
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
-export interface LogEntry {
-  id: string;
-  ts: string;
-  level: LogLevel;
-  scope: string;
-  message: string;
-  data?: unknown;
+/** 开发期统一调试输出：仅在 DEV 构建下 console.debug，生产构建彻底静默 */
+function devLog(scope: string, message: string, data?: unknown) {
+  if (!import.meta.env.DEV) return;
+  const tag = `[Howave/${scope}]`;
+  if (data === undefined) {
+    console.debug(tag, message);
+  } else {
+    console.debug(tag, message, data);
+  }
 }
 
-const DEV = import.meta.env.DEV;
-const MAX_LOGS = 300;
-const listeners = new Set<(logs: LogEntry[]) => void>();
-
-let memoryLogs: LogEntry[] = [];
-
 export function log(level: LogLevel, scope: string, message: string, data?: unknown) {
-  if (DEV) {
-    memoryLogs = [
-      ...memoryLogs.slice(-(MAX_LOGS - 1)),
-      {
-        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        ts: new Date().toISOString(),
-        level,
-        scope,
-        message,
-        data,
-      },
-    ];
-    listeners.forEach((fn) => fn([...memoryLogs]));
-  }
-  devLog(scope, message, data);
+  devLog(scope, `[${level}] ${message}`, data);
 }
 
 export const logger = {
@@ -45,27 +25,6 @@ export const logger = {
   info: (scope: string, message: string, data?: unknown) => log('info', scope, message, data),
   warn: (scope: string, message: string, data?: unknown) => log('warn', scope, message, data),
   error: (scope: string, message: string, data?: unknown) => log('error', scope, message, data),
-  getLogs: (): LogEntry[] => (DEV ? [...memoryLogs] : []),
-  subscribe(fn: (logs: LogEntry[]) => void) {
-    if (!DEV) {
-      fn([]);
-      return () => undefined;
-    }
-    listeners.add(fn);
-    fn([...memoryLogs]);
-    return () => listeners.delete(fn);
-  },
-  clear() {
-    if (!DEV) return;
-    memoryLogs = [];
-    listeners.forEach((fn) => fn([]));
-  },
-  exportText(): string {
-    if (!DEV) return '';
-    return memoryLogs
-      .map((l) => `${l.ts} [${l.level.toUpperCase()}] (${l.scope}) ${l.message}`)
-      .join('\n');
-  },
 };
 
 export function installGlobalErrorLogging() {
@@ -75,5 +34,5 @@ export function installGlobalErrorLogging() {
   window.addEventListener('unhandledrejection', (e) => {
     logger.error('promise', 'unhandled rejection', { reason: String(e.reason) });
   });
-  logger.info('app', '水之子前端启动');
+  logger.info('app', '水之子（Howave）前端启动');
 }

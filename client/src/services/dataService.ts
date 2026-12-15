@@ -3,16 +3,21 @@
  * 所有页面禁止直接操作 localStorage，统一经由本文件。
  */
 
-import { mutate, readDb, resetDb, persist, createIotOrder, updateIotOrder } from './localDb';
-import { mirror } from './api';
+import { mutate, readDb, resetDb, persist, createIotOrder, updateIotOrder, isQuotaError } from './localDb';
+import { getConnectionMode, mirror } from './api';
 import { logger } from './logger';
-import { CAMPUS_NAME, isToday, startOfToday, uid } from '../shared/utils';
-import { MAX_DAILY_POINTS, REPORT_COOLDOWN_MIN, DORM_NOTICE_META } from '../shared/constants';
+import { CAMPUS_NAME, isToday, localToday, startOfToday, uid } from '../shared/utils';
+import { MAX_DAILY_POINTS, REPORT_COOLDOWN_MIN, SLOT_TIMES, DORM_NOTICE_META, WEEKDAYS } from '../shared/constants';
+import { addDays, formatIsoDate, mondayOf, weekInfoOfMonday } from '../shared/calendar';
+import { triggerResourceDownload } from '../shared/fileDownload';
 import { CAMPUS_GEO, STAMPS } from '../shared/campusGeoConfig';
+import { getLibrarySeats } from '../shared/liveData';
 import { IOT_DEVICE_CATALOG } from '../shared/seedData';
+import type { LocalDb, UserAssets } from '../shared/seedData';
 import type {
   AolanReq,
   AppNotification,
+  AttachmentItem,
   CampusId,
   CampusRecord,
   Canteen,
@@ -29,7 +34,6 @@ import type {
   DormNoticeType,
   ErrandOrder,
   GatePass,
-  GatePassStatus,
   GradeItem,
   IotOrder,
   MarketItem,
@@ -66,7 +70,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   { id: 'canteen_saver', title: '干饭避坑救星', desc: '首次上报食堂拥挤度，帮同学省下排队时间', points: 5 },
   { id: 'dish_radar', title: '菜牌情报官', desc: '首次上报自选菜牌状态，让信息跑在队伍前面', points: 5 },
   { id: 'dish_scout', title: '新菜首播员', desc: '拍图上新一道菜，成为同学们的眼睛', points: 10 },
-  { id: 'stamp_master', title: '三校区行走者', desc: '集齐 4 枚三校区文化印章', points: 10 },
+  { id: 'stamp_master', title: '三校区行走者', desc: '集齐三校区全部 9 枚标志性地标印章', points: 30 },
   { id: 'proposal_partner', title: '金点子合伙人', desc: '首次为校园共创提案联名附议', points: 5 },
   { id: 'career_linker', title: '课表规划师', desc: '首次把宣讲会写入自己的课表', points: 5 },
 ];
@@ -78,6 +82,40 @@ export const ACHIEVEMENT_MAP: Record<string, Achievement> = Object.fromEntries(
 /* ------------------------------ 基础读取 ------------------------------ */
 
 let cooldownBypassUntil = 0;
+
+export const QUOTA_ERROR_MESSAGE = '浏览器存储空间已满，可到「我的」清理或恢复初始数据后重试';
+
+/** 按账号读取印章 / 成就 / 皮肤，游客返回空资产 */
+function readAssets(db: LocalDb, userId: string): UserAssets {
+  return db.userAssets?.[userId] ?? { stamps: [], achievements: [], skins: [0] };
+}
+
+/** 按账号写入资产，首次访问自动创建默认资产 */
+function assetsOf(db: LocalDb, userId: string): UserAssets {
+  if (!db.userAssets) db.userAssets = {};
+  if (!db.userAssets[userId]) db.userAssets[userId] = { stamps: [], achievements: [], skins: [0] };
+  const assets = db.userAssets[userId];
+  if (!assets.skins.includes(0)) assets.skins.unshift(0);
+  return assets;
+}
+
+function quotaFail(): ActionResult {
+  return { ok: false, message: QUOTA_ERROR_MESSAGE };
+}
+
+/** 执行事务：配额溢出时返回 false，由业务层转为温和提示 */
+function runMutation(mutator: (db: LocalDb) => void): boolean {
+  try {
+    mutate(mutator);
+    return true;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      logger.warn('db', QUOTA_ERROR_MESSAGE);
+      return false;
+    }
+    throw err;
+  }
+}
 
 function cooldownBypassed(): boolean {
   return Date.now() < cooldownBypassUntil;
@@ -146,15 +184,16 @@ export function setRole(role: SessionRole) {
   logger.info('auth', `身份切换为 ${role}`);
 }
 
-export function setAiKey(key: string) {
-  mutate((db) => {
-    db.session.aiKey = key;
-  });
-}
-
 export function getPoints(userId = currentUser().id): number {
   return readDb()
     .pointLogs.filter((p) => p.userId === userId)
+    .reduce((sum, p) => sum + p.amount, 0);
+}
+
+/** 成长值：仅累计正向获取分值，兑换 / 下载等消费绝不扣减 */
+export function getGrowthPoints(userId = currentUser().id): number {
+  return readDb()
+    .pointLogs.filter((p) => p.userId === userId && p.amount > 0)
     .reduce((sum, p) => sum + p.amount, 0);
 }
 
@@ -164,13 +203,6 @@ export function getTodayPoints(userId = currentUser().id): number {
     .reduce((sum, p) => sum + p.amount, 0);
 }
 
-export function listPointLogs(userId = currentUser().id, limit = 60): PointLog[] {
-  return readDb()
-    .pointLogs.filter((p) => p.userId === userId)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, limit);
-}
-
 function pushNotification(
   db: ReturnType<typeof readDb>,
   userId: string,
@@ -178,6 +210,7 @@ function pushNotification(
   body: string,
   kind: AppNotification['kind'],
   refId?: string,
+  route?: string,
 ) {
   db.notifications.unshift({
     id: uid('n'),
@@ -186,9 +219,18 @@ function pushNotification(
     body,
     kind,
     refId,
+    route,
     read: false,
     createdAt: new Date().toISOString(),
   });
+}
+
+interface AwardResult {
+  ok: boolean;
+  awarded: number;
+  capped: boolean;
+  message: string;
+  total: number;
 }
 
 function award(
@@ -202,64 +244,89 @@ function award(
     campusId?: CampusId;
     enforceCap?: boolean;
   },
-): { ok: boolean; message: string; total: number } {
+): AwardResult {
   const userId = opts.userId;
   const today = db.pointLogs
     .filter((p) => p.userId === userId && isToday(p.createdAt) && p.amount > 0)
     .reduce((s, p) => s + p.amount, 0);
-
-  if (opts.enforceCap && opts.amount > 0 && today >= MAX_DAILY_POINTS) {
-    return {
-      ok: false,
-      message: `今日浪花已达 ${MAX_DAILY_POINTS} 分上限，明天再来为校园众包吧～`,
-      total: getPoints(userId),
-    };
-  }
+  const total = db.pointLogs.filter((p) => p.userId === userId).reduce((s, p) => s + p.amount, 0);
 
   let amount = opts.amount;
+  let capped = false;
   if (opts.enforceCap && amount > 0) {
-    amount = Math.min(amount, MAX_DAILY_POINTS - today);
+    const remain = Math.max(0, MAX_DAILY_POINTS - today);
+    if (remain <= 0) {
+      return {
+        ok: true,
+        awarded: 0,
+        capped: true,
+        message: `感谢上报，今日浪花已达 ${MAX_DAILY_POINTS} 分上限（本次不计分）`,
+        total,
+      };
+    }
+    if (amount > remain) {
+      amount = remain;
+      capped = true;
+    }
   }
 
-  db.pointLogs.unshift({
-    id: uid('p'),
-    userId,
-    amount,
-    reason: opts.reason,
-    kind: opts.kind,
-    refId: opts.refId,
-    campusId: opts.campusId,
-    createdAt: new Date().toISOString(),
-  });
+  if (amount !== 0) {
+    db.pointLogs.unshift({
+      id: uid('p'),
+      userId,
+      amount,
+      reason: opts.reason,
+      kind: opts.kind,
+      refId: opts.refId,
+      campusId: opts.campusId,
+      createdAt: new Date().toISOString(),
+    });
+  }
 
   return {
     ok: true,
-    message: amount > 0 ? `浪花积分 +${amount}` : '积分已扣除',
-    total: db.pointLogs.filter((p) => p.userId === userId).reduce((s, p) => s + p.amount, 0),
+    awarded: amount,
+    capped,
+    message:
+      amount > 0
+        ? capped
+          ? `浪花 +${amount}（已达今日 ${MAX_DAILY_POINTS} 分上限）`
+          : `浪花 +${amount}`
+        : amount < 0
+          ? '积分已扣除'
+          : '本次不计分',
+    total: total + amount,
   };
 }
 
-function unlock(db: ReturnType<typeof readDb>, achievementId: string): Achievement | undefined {
-  if (db.achievements.includes(achievementId)) return undefined;
+function unlock(db: ReturnType<typeof readDb>, userId: string, achievementId: string): Achievement | undefined {
+  const assets = assetsOf(db, userId);
+  if (assets.achievements.includes(achievementId)) return undefined;
   const ach = ACHIEVEMENT_MAP[achievementId];
   if (!ach) return undefined;
-  db.achievements.push(achievementId);
+  assets.achievements.push(achievementId);
+  /* 首次解锁立即真实入账，里程碑奖励不受每日众包上限限制 */
+  award(db, {
+    userId,
+    amount: ach.points,
+    reason: `解锁成就「${ach.title}」`,
+    kind: 'system',
+    refId: ach.id,
+  });
   return ach;
 }
 
 export function listAchievements() {
   const db = readDb();
-  return ACHIEVEMENTS.map((a) => ({ ...a, unlocked: db.achievements.includes(a.id) }));
+  if (isGuest()) return ACHIEVEMENTS.map((a) => ({ ...a, unlocked: false }));
+  const assets = readAssets(db, currentUser().id);
+  return ACHIEVEMENTS.map((a) => ({ ...a, unlocked: assets.achievements.includes(a.id) }));
 }
 
 /* ------------------------------ 食堂与菜牌 ------------------------------ */
 
 export function listCanteens(campusId: CampusId): Canteen[] {
   return readDb().canteens.filter((c) => c.campusId === campusId);
-}
-
-export function getCanteen(id: string): Canteen | undefined {
-  return readDb().canteens.find((c) => c.id === id);
 }
 
 export function reportCrowding(canteenId: string, level: CrowdingLevel): ActionResult {
@@ -279,7 +346,7 @@ export function reportCrowding(canteenId: string, level: CrowdingLevel): ActionR
     }
   }
   let result: ActionResult = { ok: false, message: '上报失败' };
-  mutate((d) => {
+  const saved = runMutation((d) => {
     const canteen = d.canteens.find((c) => c.id === canteenId);
     if (!canteen) return;
     canteen.crowding = level;
@@ -295,18 +362,18 @@ export function reportCrowding(canteenId: string, level: CrowdingLevel): ActionR
       enforceCap: true,
     });
     result = {
-      ok: earned.ok,
-      message: earned.ok ? '感谢上报，已同步给本校区同学' : earned.message,
-      points: earned.ok ? 5 : 0,
+      ok: true,
+      message:
+        earned.awarded > 0 ? `感谢上报，已同步给本校区同学 · ${earned.message}` : earned.message,
+      points: earned.awarded,
     };
-    if (earned.ok) {
-      const ach = unlock(d, 'canteen_saver');
-      if (ach) {
-        result.achievement = ach;
-        pushNotification(d, user.id, `解锁成就「${ach.title}」`, ach.desc, 'system');
-      }
+    const ach = unlock(d, user.id, 'canteen_saver');
+    if (ach) {
+      result.achievement = ach;
+      pushNotification(d, user.id, `解锁成就「${ach.title}」`, ach.desc, 'system');
     }
   });
+  if (!saved) return quotaFail();
   mirror('crowding', { canteenId, level });
   logger.info('canteen', `拥挤度上报 ${canteenId} → ${level}`);
   return result;
@@ -323,10 +390,6 @@ export function listDishes(campusId: CampusId, canteenId?: string): DailyDish[] 
       if (aBoost !== bBoost) return bBoost - aBoost;
       return b.heat - a.heat;
     });
-}
-
-export function getDish(id: string): DailyDish | undefined {
-  return readDb().dishes.find((d) => d.id === id);
 }
 
 export function reportDishStatus(dishId: string, status: DishStatus): ActionResult {
@@ -354,7 +417,7 @@ export function reportDishStatus(dishId: string, status: DishStatus): ActionResu
     enough: '供应充足',
   };
   let result: ActionResult = { ok: false, message: '上报失败' };
-  mutate((d) => {
+  const saved = runMutation((d) => {
     const target = d.dishes.find((x) => x.id === dishId);
     if (!target) return;
     target.status = status;
@@ -370,18 +433,20 @@ export function reportDishStatus(dishId: string, status: DishStatus): ActionResu
       enforceCap: true,
     });
     result = {
-      ok: earned.ok,
-      message: earned.ok ? `已更新为「${labels[status]}」，浪花 +5` : earned.message,
-      points: earned.ok ? 5 : 0,
+      ok: true,
+      message:
+        earned.awarded > 0
+          ? `已更新为「${labels[status]}」，${earned.message}`
+          : `已更新为「${labels[status]}」，${earned.message}`,
+      points: earned.awarded,
     };
-    if (earned.ok) {
-      const ach = unlock(d, 'dish_radar');
-      if (ach) {
-        result.achievement = ach;
-        pushNotification(d, user.id, `解锁成就「${ach.title}」`, ach.desc, 'system');
-      }
+    const ach = unlock(d, user.id, 'dish_radar');
+    if (ach) {
+      result.achievement = ach;
+      pushNotification(d, user.id, `解锁成就「${ach.title}」`, ach.desc, 'system');
     }
   });
+  if (!saved) return quotaFail();
   mirror('dish-status', { dishId, status });
   return result;
 }
@@ -395,31 +460,43 @@ export function publishDish(input: {
 }): ActionResult & { dish?: DailyDish } {
   const user = currentUser();
   if (isGuest()) return { ok: false, message: '游客身份暂不能上新' };
+  if (!input.image.trim()) {
+    return { ok: false, message: '上新必须附带菜品实拍图，请拍照或选择示例菜图' };
+  }
   const db = readDb();
   const canteen = db.canteens.find((c) => c.id === input.canteenId);
   if (!canteen) return { ok: false, message: '食堂不存在' };
   const existing = db.dishes.find(
     (d) => d.canteenId === input.canteenId && d.name.trim() === input.name.trim(),
   );
+  const lastPublish = existing
+    ? db.pointLogs.find((p) => p.kind === 'publish' && p.refId === existing.id)
+    : undefined;
+  const inCooldown = Boolean(
+    lastPublish && Date.now() - new Date(lastPublish.createdAt).getTime() < REPORT_COOLDOWN_MIN * 60000,
+  );
   let outcome: ActionResult & { dish?: DailyDish } = { ok: false, message: '上新失败' };
-  mutate((d) => {
+  const saved = runMutation((d) => {
     const now = new Date().toISOString();
     let dish: DailyDish;
-    let points = 10;
-    let reason = `拍图上新「${input.name}」`;
+    let points = 0;
+    let reason = '';
+    const isStaff = user.role === 'staff';
     if (existing) {
       dish = d.dishes.find((x) => x.id === existing.id)!;
+      /* 学生端补充实拍图只刷新图片与热度，不改食堂定价与上下架状态 */
       dish.image = input.image || dish.image;
-      dish.price = input.price;
-      dish.status = 'fresh';
       dish.updatedAt = now;
       dish.heat += 6;
-      if (!dish.pushedAt) {
-        points = 20;
-        reason = `首播上新「${input.name}」`;
-      }
-      dish.pushedAt = now;
       dish.boostUntil = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+      if (isStaff) {
+        dish.price = input.price;
+        dish.status = 'fresh';
+        reason = `后勤更新「${input.name}」价格与状态`;
+      } else if (!inCooldown) {
+        points = 10;
+        reason = `补充实拍图「${input.name}」`;
+      }
     } else {
       dish = {
         id: uid('d'),
@@ -439,30 +516,40 @@ export function publishDish(input: {
         updatedAt: now,
       };
       d.dishes.unshift(dish);
+      points = 20;
+      reason = `首播上新「${input.name}」`;
     }
-    const earned = award(d, {
-      userId: user.id,
-      amount: points,
-      reason,
-      kind: 'publish',
-      refId: dish.id,
-      campusId: canteen.campusId,
-      enforceCap: true,
-    });
+    const earned =
+      points > 0
+        ? award(d, {
+            userId: user.id,
+            amount: points,
+            reason,
+            kind: 'publish',
+            refId: dish.id,
+            campusId: canteen.campusId,
+            enforceCap: true,
+          })
+        : undefined;
     outcome = {
-      ok: earned.ok,
-      message: earned.ok ? `「${dish.name}」已上架，${reason.includes('首播') ? '首播 +20' : '拍图 +10'} 浪花` : earned.message,
-      points: earned.ok ? points : 0,
+      ok: true,
+      message: existing
+        ? points > 0
+          ? `「${dish.name}」实拍图已更新，${earned?.message}`
+          : inCooldown && !isStaff
+            ? `「${dish.name}」实拍图已更新，${REPORT_COOLDOWN_MIN} 分钟内重复补充不重复计分`
+            : `「${dish.name}」已更新，${earned?.message ?? '后勤价格与状态已同步'}`
+        : `「${dish.name}」已上架，${earned?.message ?? ''}`,
+      points: earned?.awarded ?? 0,
       dish,
     };
-    if (earned.ok) {
-      const ach = unlock(d, 'dish_scout');
-      if (ach) {
-        outcome.achievement = ach;
-      }
+    if (!existing) {
+      const ach = unlock(d, user.id, 'dish_scout');
+      if (ach) outcome.achievement = ach;
     }
   });
-  mirror('dish-publish', input);
+  if (!saved) return quotaFail();
+  mirror('dish-publish', { ...input, role: user.role });
   logger.info('canteen', `菜品上新 ${input.name} @ ${canteen.name}`);
   return outcome;
 }
@@ -480,7 +567,6 @@ export function toggleDishSubscription(dishId: string): { ok: boolean; subscribe
     } else {
       dish.subscribers.push(user.id);
       subscribed = true;
-      unlock(db, 'dish_subscriber');
       pushNotification(db, user.id, `已订阅本命菜「${dish.name}」`, '阿姨上新或推送热菜时，会第一时间定向通知你。', 'dish', dish.id);
     }
   });
@@ -494,14 +580,16 @@ export function toggleDishSubscription(dishId: string): { ok: boolean; subscribe
 
 export function pushDish(dishId: string): { ok: boolean; message: string; count: number } {
   const user = currentUser();
-  if (user.role !== 'staff' && user.role !== 'teacher') {
+  if (isGuest() || user.role !== 'staff') {
     return { ok: false, message: '请切换到后勤服务端（后勤王师傅）后再推送热菜', count: 0 };
   }
   let count = 0;
   let dishName = '';
+  let found = false;
   mutate((db) => {
     const dish = db.dishes.find((d) => d.id === dishId);
     if (!dish) return;
+    found = true;
     dishName = dish.name;
     dish.status = 'fresh';
     dish.pushedAt = new Date().toISOString();
@@ -521,6 +609,7 @@ export function pushDish(dishId: string): { ok: boolean; message: string; count:
       count += 1;
     });
   });
+  if (!found) return { ok: false, message: '菜品不存在或已下架，无法推送', count: 0 };
   mirror('dish-push', { dishId });
   logger.info('canteen', `推送热菜 ${dishName}，定向通知 ${count} 人`);
   return {
@@ -562,15 +651,25 @@ export function setDishOnShelf(dishId: string, on: boolean): ActionResult {
 
 export function listDevices(campusId: CampusId): DeviceStatus[] {
   const db = readDb();
+  const now = Date.now();
+  /* 物理占用：任何用户未结束的 running 订单都会占用设备 */
+  const running = db.records
+    .filter((r) => r.kind === 'iot_order' && r.campusId === campusId)
+    .map((r) => r.payload as unknown as IotOrder)
+    .filter((o) => o && o.status === 'running' && o.endsAt && new Date(o.endsAt).getTime() > now);
   return IOT_DEVICE_CATALOG[campusId].map((device) => {
     const record = db.records.find(
       (r) => r.kind === 'device_status' && r.campusId === campusId && r.payload.deviceId === device.id,
     );
     const status = record?.payload.status === 'maintain' ? 'maintain' : 'online';
+    const active = running
+      .filter((o) => o.deviceId === device.id)
+      .sort((a, b) => (b.endsAt ?? '').localeCompare(a.endsAt ?? ''))[0];
     return {
       ...device,
       status,
       updatedAt: record ? record.createdAt : '',
+      occupiedUntil: active?.endsAt,
     };
   });
 }
@@ -751,8 +850,11 @@ export function advanceRepair(repairId: string): { ok: boolean; message: string;
   };
 }
 
-/** 校园自助设备下单：本地优先落单，在线时静默镜像到 /api/iot/orders */
-export function placeIotOrder(input: {
+/**
+ * 校园自助设备下单：在线模式先远程确认设备接单成功，再落本地订单；
+ * 设备接口异常时直接失败，绝不先扣免费券或写本地成功订单。
+ */
+export async function placeIotOrder(input: {
   campusId: CampusId;
   deviceId: string;
   amount: number;
@@ -760,28 +862,64 @@ export function placeIotOrder(input: {
   pickupCode?: string;
   status?: IotOrder['status'];
   endsAt?: string;
-}): { ok: boolean; message: string; order?: IotOrder } {
+}): Promise<{ ok: boolean; message: string; order?: IotOrder }> {
   if (isGuest()) return { ok: false, message: '游客身份暂不能下单，请先完成认证' };
   const user = currentUser();
+  if (getConnectionMode() === 'online') {
+    try {
+      const res = await fetch('/api/iot/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          campusId: input.campusId,
+          deviceId: input.deviceId,
+          userId: user.id,
+          amount: input.amount,
+        }),
+      });
+      if (!res.ok) {
+        logger.warn('iot', `设备接口响应异常 ${res.status}`);
+        return { ok: false, message: '设备响应异常，未扣费也未核销打印券' };
+      }
+    } catch (err) {
+      logger.warn('iot', '设备接口连接失败', String(err));
+      return { ok: false, message: '设备响应异常，未扣费也未核销打印券' };
+    }
+  }
   try {
     const order = createIotOrder({ ...input, userId: user.id });
     mirror('iot-order', { orderId: order.orderId, deviceId: order.deviceId });
-    void fetch('/api/iot/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        campusId: input.campusId,
-        deviceId: input.deviceId,
-        userId: user.id,
-        amount: input.amount,
-      }),
-    }).catch(() => undefined);
     logger.info('iot', `设备下单 ${order.orderId}`, { deviceId: order.deviceId });
     return { ok: true, message: '下单成功，设备已启动', order };
   } catch (err) {
     logger.warn('iot', '设备下单失败', String(err));
     return { ok: false, message: '设备暂时不可用，请稍后再试' };
   }
+}
+
+/** 全局到点完单扫描：流转为 done 并推送设备对应通知，供 AppProvider 5 秒定时器调用 */
+export function settleDueIotOrders(now = Date.now()): IotOrder[] {
+  const due = readDb()
+    .records.filter((r) => r.kind === 'iot_order')
+    .map((r) => r.payload as unknown as IotOrder)
+    .filter((o) => o && o.status !== 'done' && o.endsAt && new Date(o.endsAt).getTime() <= now);
+  const done: IotOrder[] = [];
+  due.forEach((order) => {
+    if (!updateIotOrder(order.orderId, 'done')) return;
+    done.push(order);
+    const meta =
+      order.deviceType === 'washer'
+        ? { title: '洗衣机已完成', body: `「${order.detail ?? '洗衣'}」已完成，请及时取出衣物。` }
+        : order.deviceType === 'coffee'
+          ? { title: '咖啡已制作完成', body: '制作完成，请直接到吧台取杯。' }
+          : { title: '云打印已完成', body: `「${order.detail ?? '打印'}」已完成，请到打印机取纸。` };
+    mutate((db) => {
+      pushNotification(db, order.userId, meta.title, meta.body, 'system', order.orderId, '/dorm-life');
+    });
+    mirror('iot-complete', { orderId: order.orderId });
+    logger.info('iot', `订单完成 ${order.orderId}`);
+  });
+  return done;
 }
 
 export function listMyIotOrders(campusId: CampusId, type: IotOrder['deviceType']): IotOrder[] {
@@ -804,6 +942,23 @@ export function completeIotOrder(orderId: string, title: string, body: string): 
   mirror('iot-complete', { orderId });
   logger.info('iot', `订单完成 ${orderId}`);
   return true;
+}
+
+/** 余位提醒触达：订阅场馆余位回升时写入站内通知 */
+export function notifySeatReminder(spotId: string, spotName: string, available: number): void {
+  if (isGuest()) return;
+  const user = currentUser();
+  mutate((db) => {
+    pushNotification(
+      db,
+      user.id,
+      `「${spotName}」余位回升`,
+      `当前约 ${available} 个空位，可以出发去自习了。`,
+      'system',
+      spotId,
+      '/study-seats',
+    );
+  });
 }
 
 export function staffStats(campusId: CampusId): StaffStats {  const db = readDb();
@@ -840,6 +995,14 @@ export function markAllRead(userId = currentUser().id) {
   });
 }
 
+/** 仅将单条通知标记为已读，保留其他未读 */
+export function markNotificationRead(notificationId: string) {
+  mutate((db) => {
+    const target = db.notifications.find((n) => n.id === notificationId);
+    if (target) target.read = true;
+  });
+}
+
 /* ------------------------------ 广场 ------------------------------ */
 
 /** 树洞匿名展示名：马甲只影响展示，积分与归属仍记在 authorId */
@@ -847,15 +1010,61 @@ export function displayNameOf(post: CommunityPost): string {
   return post.anonymous && post.anonMask ? post.anonMask : post.authorName;
 }
 
+/** 匿名名称违规词：辱骂低俗、涉政违法与冒充官方 / 师长一律拦截 */
+const ANON_BANNED_WORDS = [
+  '管理员',
+  '官方',
+  '教务',
+  '保卫处',
+  '辅导员',
+  '校长',
+  '书记',
+  '班主任',
+  '张教授',
+  '李老师',
+  '王师傅',
+  '老师',
+  '傻逼',
+  '妈的',
+  '滚蛋',
+  '色情',
+  '约炮',
+  '赌博',
+  '毒品',
+  '代考',
+  '枪手',
+  '法轮',
+  '颠覆',
+  '暴恐',
+];
+
+/** 树洞自定义匿名名称校验：2~12 字，禁止违规词与冒充官方 / 师长 */
+export function validateAnonMask(name: string): { ok: boolean; message: string } {
+  const value = name.trim();
+  if (value.length < 2 || value.length > 12) {
+    return { ok: false, message: '匿名名称需为 2~12 个字符，换一个试试' };
+  }
+  const hit = ANON_BANNED_WORDS.find((w) => value.includes(w));
+  if (hit) {
+    return { ok: false, message: `「${hit}」属于官方 / 师长或违规词汇，请换一个匿名名称` };
+  }
+  return { ok: true, message: '' };
+}
+
 export function listPosts(opts: { kind?: PostKind; scope?: 'campus' | 'all'; campusId?: CampusId } = {}): CommunityPost[] {
   const db = readDb();
+  const pinned = new Set(pinnedPostIds());
   return db.posts
     .filter((p) => (opts.kind ? p.kind === opts.kind : true))
     .filter((p) => {
       if (opts.scope !== 'campus') return true;
       return p.campusId === opts.campusId;
     })
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => {
+      const pinDiff = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
+      if (pinDiff !== 0) return pinDiff;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
 }
 
 export function createPost(input: {
@@ -873,43 +1082,52 @@ export function createPost(input: {
 }): ActionResult {
   const user = currentUser();
   if (isGuest()) return { ok: false, message: '登录后可发布内容' };
+  if (input.anonymous) {
+    const check = validateAnonMask(input.anonMask || '匿名水之子');
+    if (!check.ok) return { ok: false, message: check.message };
+  }
   const now = new Date().toISOString();
-  mutate((db) => {
-    db.posts.unshift({
-      id: uid('post'),
-      kind: input.kind,
-      scope: input.scope,
-      campusId: input.campusId,
-      title: input.title,
-      content: input.content,
-      images: input.images,
-      authorId: user.id,
-      authorName: user.name,
-      tags: input.tags,
-      likes: 0,
-      likedBy: [],
-      comments: [],
-      createdAt: now,
-      anonymous: input.anonymous,
-      anonMask: input.anonymous ? input.anonMask || '匿名水之子' : undefined,
-      partner: input.partner
-        ? {
-            tag: input.partner.tag,
-            need: Math.max(2, Math.min(12, Math.round(input.partner.need))),
-            members: [user.id],
-            note: input.partner.note,
-          }
-        : undefined,
-      lostfound: input.lostfound
-        ? {
-            type: input.lostfound.type,
-            claimed: false,
-            reward: 30,
-            contact: input.lostfound.contact,
-          }
-        : undefined,
+  try {
+    mutate((db) => {
+      db.posts.unshift({
+        id: uid('post'),
+        kind: input.kind,
+        scope: input.scope,
+        campusId: input.campusId,
+        title: input.title,
+        content: input.content,
+        images: input.images,
+        authorId: user.id,
+        authorName: user.name,
+        tags: input.tags,
+        likes: 0,
+        likedBy: [],
+        comments: [],
+        createdAt: now,
+        anonymous: input.anonymous,
+        anonMask: input.anonymous ? input.anonMask || '匿名水之子' : undefined,
+        partner: input.partner
+          ? {
+              tag: input.partner.tag,
+              need: Math.max(2, Math.min(12, Math.round(input.partner.need))),
+              members: [user.id],
+              note: input.partner.note,
+            }
+          : undefined,
+        lostfound: input.lostfound
+          ? {
+              type: input.lostfound.type,
+              claimed: false,
+              reward: 30,
+              contact: input.lostfound.contact,
+            }
+          : undefined,
+      });
     });
-  });
+  } catch (err) {
+    if (isQuotaError(err)) return quotaFail();
+    throw err;
+  }
   mirror('post-create', input);
   logger.info('square', `发布${input.kind}「${input.title}」`);
   return { ok: true, message: input.kind === 'partner' ? '搭子已发布，等同学占坑' : '发布成功，已同步到广场' };
@@ -967,11 +1185,41 @@ export function claimLostFound(postId: string): ActionResult {
       return;
     }
     const reward = post.lostfound.reward || 30;
+    const isOwner = post.authorId === user.id;
     post.lostfound.claimed = true;
-    post.lostfound.claimedBy = user.name;
+    post.lostfound.claimedBy = isOwner ? `${user.name}（帖主）` : user.name;
     post.lostfound.claimedAt = new Date().toISOString();
+
+    if (isOwner) {
+      /* 本人结案仅标记已找回，绝不自我加分防刷 */
+      pushNotification(db, user.id, '失物帖已结案', `「${post.title}」已标记为已找回，本人结案不计积分。`, 'system', post.id);
+      result = { ok: true, message: '已标记为「已找回」（本人结案不加分）', points: 0 };
+      return;
+    }
+
+    /* 奖励归属：遗失帖由协助者（认领人）获得，拾获帖由发帖人（拾金不昧者）获得 */
+    const beneficiaryId = post.lostfound.type === '遗失' ? user.id : post.authorId;
+    const beneficiaryName = beneficiaryId === user.id ? user.name : post.authorName;
+    const beneficiaryIsMe = beneficiaryId === user.id;
+    const awardedToday = db.pointLogs.some(
+      (p) => p.userId === beneficiaryId && p.amount > 0 && isToday(p.createdAt) && p.reason.includes('失物招领核销'),
+    );
+    if (awardedToday) {
+      pushNotification(
+        db,
+        post.authorId,
+        '你的失物招领已核销',
+        `「${post.title}」已由 ${user.name} 协助核销；今日失物核销奖励已达 1 次上限，本次不再重复加分。`,
+        'system',
+        post.id,
+        '/square?tab=lostfound',
+      );
+      result = { ok: true, message: '已标记认领；今日失物核销奖励已达上限，本次不重复加分', points: 0 };
+      return;
+    }
+
     award(db, {
-      userId: post.authorId,
+      userId: beneficiaryId,
       amount: reward,
       reason: `失物招领核销 · ${post.title}`,
       kind: 'system',
@@ -982,20 +1230,26 @@ export function claimLostFound(postId: string): ActionResult {
       db,
       post.authorId,
       '你的失物招领已核销',
-      `「${post.title}」已确认认领，奖励 ${reward} 浪花积分，感谢你让物品回到主人身边。`,
+      `「${post.title}」已由 ${user.name} 协助确认，${beneficiaryName} 获得 ${reward} 浪花积分，感谢你让物品回到主人身边。`,
       'system',
       post.id,
+      '/square?tab=lostfound',
     );
-    if (post.authorId !== user.id) {
-      pushNotification(db, user.id, '核销成功', `「${post.title}」已标记认领，发帖人获得 +${reward} 浪花。`, 'system', post.id);
-    }
+    pushNotification(
+      db,
+      user.id,
+      beneficiaryIsMe ? '协助核销成功' : '核销成功',
+      beneficiaryIsMe
+        ? `「${post.title}」已标记认领，感谢协助，奖励 +${reward} 浪花。`
+        : `「${post.title}」已标记认领，发帖人获得 +${reward} 浪花。`,
+      'system',
+      post.id,
+      '/square?tab=lostfound',
+    );
     result = {
       ok: true,
-      message:
-        post.authorId === user.id
-          ? `核销成功，浪花 +${reward}，信息将永久标记已认领`
-          : `已标记认领，发帖人获得 +${reward} 浪花`,
-      points: post.authorId === user.id ? reward : 0,
+      message: beneficiaryIsMe ? `已标记认领，感谢协助，奖励 +${reward} 浪花` : `已标记认领，发帖人获得 +${reward} 浪花`,
+      points: beneficiaryIsMe ? reward : 0,
     };
   });
   if (result.ok) {
@@ -1005,7 +1259,8 @@ export function claimLostFound(postId: string): ActionResult {
   return result;
 }
 
-export function toggleLike(postId: string): { likes: number; liked: boolean } {
+export function toggleLike(postId: string): { likes: number; liked: boolean; ok: boolean; message: string } {
+  if (isGuest()) return { likes: 0, liked: false, ok: false, message: '登录后可点赞，请先到「我的」完成认证' };
   const user = currentUser();
   let likes = 0;
   let liked = false;
@@ -1023,7 +1278,7 @@ export function toggleLike(postId: string): { likes: number; liked: boolean } {
     }
     likes = post.likes;
   });
-  return { likes, liked };
+  return { likes, liked, ok: true, message: liked ? '已记录你的共鸣' : '已取消点赞' };
 }
 
 export function addComment(postId: string, content: string) {
@@ -1032,9 +1287,11 @@ export function addComment(postId: string, content: string) {
   mutate((db) => {
     const post = db.posts.find((p) => p.id === postId);
     if (!post) return;
+    /* 匿名帖楼主追评仍沿用匿名马甲，绝不暴露真实姓名 */
+    const author = isGuest() ? '访客' : post.anonymous && post.authorId === user.id ? `${post.anonMask || '匿名水之子'}（帖主）` : user.name;
     post.comments.push({
       id: uid('cm'),
-      author: isGuest() ? '访客' : user.name,
+      author,
       content: content.trim(),
       createdAt: new Date().toISOString(),
     });
@@ -1046,9 +1303,13 @@ export function addComment(postId: string, content: string) {
 export function listClubs(campusId?: CampusId): Club[] {
   const db = readDb();
   const list = campusId ? db.clubs.filter((c) => c.campusId === campusId) : db.clubs;
-  return [...list].sort((a, b) => b.honorStars.length - a.honorStars.length || b.votes - a.votes);
+  // 不做票数排行榜：先按年度荣誉星，其余按名称稳定排序
+  return [...list].sort(
+    (a, b) => b.honorStars.length - a.honorStars.length || a.name.localeCompare(b.name, 'zh'),
+  );
 }
 
+/** 报名社团活动：只报名，活动现场打卡后才解锁「活动认可」投票 */
 export function signupClub(clubId: string): ActionResult {
   const user = currentUser();
   if (isGuest()) return { ok: false, message: '登录后可报名社团活动' };
@@ -1057,34 +1318,68 @@ export function signupClub(clubId: string): ActionResult {
     const club = db.clubs.find((c) => c.id === clubId);
     if (!club) return;
     if (club.activity.signups.includes(user.id)) {
-      result = { ok: false, message: '你已在报名名单中，活动当天记得签到' };
+      result = { ok: false, message: '你已报名该活动，到现场完成打卡即可解锁认可' };
       return;
     }
     club.activity.signups.push(user.id);
-    const earned = award(db, {
-      userId: user.id,
-      amount: 10,
-      reason: `社团活动「${club.name} · ${club.activity.title}」签到`,
-      kind: 'activity',
-      refId: clubId,
-      campusId: club.campusId,
-    });
-    pushNotification(db, user.id, `已报名「${club.activity.title}」`, `${club.activity.time} · ${club.activity.place}`, 'system', clubId);
-    result = { ok: true, message: '签到成功，浪花 +10', points: 10 };
-    void earned;
+    pushNotification(
+      db,
+      user.id,
+      `已报名「${club.activity.title}」`,
+      `${club.activity.time} · ${club.activity.place}，现场打卡后可参与活动认可`,
+      'system',
+      clubId,
+    );
+    result = { ok: true, message: '报名成功，活动现场打卡后即可投票认可' };
   });
-  mirror('club-signup', { clubId });
+  if (result.ok) {
+    mirror('club-signup', { clubId });
+    logger.info('club', `报名社团活动 ${clubId}`);
+  }
+  return result;
+}
+
+/** 活动现场打卡：报名后打卡计入素拓 +0.4，并解锁活动认可 */
+export function checkinClub(clubId: string): ActionResult {
+  const user = currentUser();
+  if (isGuest()) return { ok: false, message: '登录后可现场打卡' };
+  let result: ActionResult = { ok: false, message: '打卡失败' };
+  mutate((db) => {
+    const club = db.clubs.find((c) => c.id === clubId);
+    if (!club) return;
+    if (!club.activity.signups.includes(user.id)) {
+      result = { ok: false, message: '请先报名社团活动，再做现场打卡' };
+      return;
+    }
+    const checkedIn = club.activity.checkedIn ?? [];
+    if (checkedIn.includes(user.id)) {
+      result = { ok: false, message: '你已完成本场活动打卡' };
+      return;
+    }
+    club.activity.checkedIn = [...checkedIn, user.id];
+    pushNotification(db, user.id, `已打卡「${club.activity.title}」`, '素拓 +0.4，现可参与活动认可投票', 'system', clubId);
+    result = { ok: true, message: '现场打卡成功，素拓 +0.4，已解锁活动认可' };
+  });
+  if (result.ok) {
+    mirror('club-checkin', { clubId });
+    logger.info('club', `社团活动打卡 ${clubId}`);
+  }
   return result;
 }
 
 export function voteClub(clubId: string): { ok: boolean; message: string; votes: number } {
   const user = currentUser();
-  if (isGuest()) return { ok: false, message: '登录后可参与年度投票', votes: 0 };
+  if (isGuest()) return { ok: false, message: '登录后可参与活动认可', votes: 0 };
   let votes = 0;
   let ok = false;
+  let failMessage = '你已经投过票啦，每个社团每人限投 1 票';
   mutate((db) => {
     const club = db.clubs.find((c) => c.id === clubId);
     if (!club) return;
+    if (!(club.activity.checkedIn ?? []).includes(user.id)) {
+      failMessage = '需报名并完成活动打卡后方可投票';
+      return;
+    }
     if (club.votedBy.includes(user.id)) return;
     club.votedBy.push(user.id);
     club.votes += 1;
@@ -1093,12 +1388,12 @@ export function voteClub(clubId: string): { ok: boolean; message: string; votes:
   });
   if (ok) {
     mirror('club-vote', { clubId });
-    logger.info('club', `年度投票 ${clubId}`);
+    logger.info('club', `活动认可 ${clubId}`);
   }
   return {
     ok,
     votes,
-    message: ok ? '投票成功，感谢你为社团年度荣誉助力' : '你已经投过票啦，每个社团每人限投 1 票',
+    message: ok ? '认可成功，感谢你为社团活动点赞' : failMessage,
   };
 }
 
@@ -1244,6 +1539,29 @@ export function listShopSkus(campusId: CampusId, storeId?: string): MarketItem[]
       (m) => m.kind === 'shop' && m.campusId === campusId && m.status === 'on' && (!storeId || m.storeId === storeId),
     )
     .sort((a, b) => (a.price ?? 0) - (b.price ?? 0));
+}
+
+export interface MarketOrderRecord {
+  recordId: string;
+  itemId: string;
+  title: string;
+  price: number;
+  sellerId: string;
+  sellerName: string;
+  buyerName?: string;
+  note?: string;
+  status: string;
+  createdAt: string;
+}
+
+/** 我的二手订单：读取 market_order 记录，买家与卖家都能看到与自己相关的二手待面交订单 */
+export function listSecondhandOrders(): MarketOrderRecord[] {
+  const user = currentUser();
+  if (isGuest()) return [];
+  return readDb()
+    .records.filter((r) => r.kind === 'market_order' && (r.userId === user.id || (r.payload as { sellerId?: string }).sellerId === user.id))
+    .map((r) => ({ recordId: r.id, ...(r.payload as Omit<MarketOrderRecord, 'recordId'>) }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export interface ShopOrderPayload {
@@ -1471,8 +1789,12 @@ export function completeErrand(errandId: string): ActionResult {
       result = { ok: false, message: '还没有人接单，无法完成' };
       return;
     }
-    if (user.id !== order.publisherId && user.id !== order.takerId) {
-      result = { ok: false, message: '只有发布人或接单人可确认完成' };
+    if (order.status !== 'delivering') {
+      result = { ok: false, message: '接单人还未开始配送，暂不能确认完单' };
+      return;
+    }
+    if (user.id !== order.publisherId) {
+      result = { ok: false, message: '仅发布人可在配送中确认完单，接单人不能自行结算赏金' };
       return;
     }
     const amount = Math.round(order.reward * 10) / 10;
@@ -1611,7 +1933,7 @@ export function supportProposal(id: string): ActionResult {
   const user = currentUser();
   if (isGuest()) return { ok: false, message: '登录后可联名附议' };
   let result: ActionResult = { ok: false, message: '附议失败' };
-  mutate((db) => {
+  const saved = runMutation((db) => {
     const item = db.proposals.find((p) => p.id === id);
     if (!item) return;
     if (item.supporters.includes(user.id)) {
@@ -1620,7 +1942,7 @@ export function supportProposal(id: string): ActionResult {
     }
     item.supporters.push(user.id);
     item.supports += 1;
-    const ach = unlock(db, 'proposal_partner');
+    const ach = unlock(db, user.id, 'proposal_partner');
     const earned = award(db, {
       userId: user.id,
       amount: 5,
@@ -1628,14 +1950,19 @@ export function supportProposal(id: string): ActionResult {
       kind: 'proposal',
       refId: item.id,
       campusId: item.campusId,
+      enforceCap: true,
     });
-    result = { ok: true, message: `附议成功，当前 ${item.supports} 人联名，浪花 +5`, points: 5 };
+    result = {
+      ok: true,
+      message: `附议成功，当前 ${item.supports} 人联名，${earned.message}`,
+      points: earned.awarded,
+    };
     if (ach) {
       result.achievement = ach;
       pushNotification(db, user.id, `解锁成就「${ach.title}」`, ach.desc, 'system');
     }
-    void earned;
   });
+  if (!saved) return quotaFail();
   mirror('proposal-support', { id });
   return result;
 }
@@ -1653,6 +1980,10 @@ export function claimCourse(courseId: string, guide?: string): ActionResult {
   mutate((db) => {
     const course = db.courses.find((c) => c.id === courseId);
     if (!course) return;
+    if (course.claimed && course.teacher !== user.name) {
+      result = { ok: false, message: `「${course.name}」已由 ${course.teacher} 认领，不能覆盖他人课程` };
+      return;
+    }
     course.claimed = true;
     course.teacher = user.name;
     if (guide) course.aiGuide = guide;
@@ -1663,7 +1994,7 @@ export function claimCourse(courseId: string, guide?: string): ActionResult {
 }
 
 export function addPrivateAdvice(courseId: string, content: string): ActionResult {
-  const user = currentUser();
+  if (isGuest()) return { ok: false, message: '登录后可提交匿名建议' };
   if (!content.trim()) return { ok: false, message: '建议内容不能为空' };
   mutate((db) => {
     const course = db.courses.find((c) => c.id === courseId);
@@ -1688,23 +2019,28 @@ export function adoptAdvice(courseId: string, adviceId: string): ActionResult {
     const course = db.courses.find((c) => c.id === courseId);
     const advice = course?.feedbacksJson.find((a) => a.id === adviceId);
     if (!course || !advice) return;
+    if (course.teacher !== user.name) {
+      result = { ok: false, message: '仅本人认领课程的私密建议可采纳' };
+      return;
+    }
     advice.adopted = true;
     result = { ok: true, message: '已标记「已阅采纳」，学生端会看到你的回应' };
   });
   return result;
 }
 
-/** 教师工作台汇总：私密建议总量 / 待阅数 / 认领进度 */
-export function teacherStats() {
+/** 教师工作台汇总：仅统计本人认领课程的私密建议与待阅数 */
+export function teacherStats(userName = currentUser().name) {
   const courses = readDb().courses;
-  const totalAdvice = courses.reduce((s, c) => s + c.feedbacksJson.length, 0);
-  const pendingAdvice = courses.reduce((s, c) => s + c.feedbacksJson.filter((a) => !a.adopted).length, 0);
+  const mine = courses.filter((c) => c.claimed && c.teacher === userName);
+  const totalAdvice = mine.reduce((s, c) => s + c.feedbacksJson.length, 0);
+  const pendingAdvice = mine.reduce((s, c) => s + c.feedbacksJson.filter((a) => !a.adopted).length, 0);
   return {
     totalAdvice,
     pendingAdvice,
-    claimed: courses.filter((c) => c.claimed).length,
+    claimed: mine.length,
     unclaimed: courses.filter((c) => !c.claimed),
-    courses,
+    courses: mine,
   };
 }
 
@@ -1715,7 +2051,7 @@ export function addCourseGuide(courseId: string, content: string): ActionResult 
   if (user.role !== 'student') return { ok: false, message: '请切换到学生端提交攻略' };
   if (!content.trim()) return { ok: false, message: '攻略内容不能为空' };
   let result: ActionResult = { ok: false, message: '提交失败' };
-  mutate((db) => {
+  const saved = runMutation((db) => {
     const course = db.courses.find((c) => c.id === courseId);
     if (!course) return;
     if (course.guides.some((g) => g.authorId === user.id)) {
@@ -1737,9 +2073,11 @@ export function addCourseGuide(courseId: string, content: string): ActionResult 
       kind: 'activity',
       refId: course.id,
       campusId: user.homeCampusId,
+      enforceCap: true,
     });
-    result = { ok: true, message: `攻略已发布，${res.message}`, points: 15 };
+    result = { ok: true, message: `攻略已发布，${res.message}`, points: res.awarded };
   });
+  if (!saved) return quotaFail();
   if (result.ok) {
     mirror('course-guide', { courseId });
     logger.info('academic', `提交通关攻略 ${courseId}`);
@@ -1755,28 +2093,152 @@ export function getRecordPayloads<T>(kind: RecordKind): (T & { recordId: string 
 
 export function addRecord(kind: RecordKind, payload: Record<string, unknown>, campusId?: CampusId): CampusRecord {
   const user = currentUser();
-  let created!: CampusRecord;
+  const draft: CampusRecord = {
+    id: uid('rec'),
+    kind,
+    campusId,
+    userId: user.id,
+    payload,
+    createdAt: new Date().toISOString(),
+  };
+  if (isGuest()) {
+    logger.warn('auth', '游客身份拦截写入：登录后可发布拼车 / 上传资料');
+    return draft;
+  }
   mutate((db) => {
-    created = {
+    db.records.unshift(draft);
+  });
+  return draft;
+}
+
+/* ------------------------------ 拼车大厅（自由表单发布） ------------------------------ */
+
+export interface CarpoolPayload {
+  from?: string;
+  to?: string;
+  date?: string;
+  time?: string;
+  seats: number;
+  note?: string;
+  publisherId?: string;
+  publisherName?: string;
+  occupants?: string[];
+  /** 旧版种子兼容字段 */
+  route?: string;
+  price?: number;
+  contact?: string;
+}
+
+export interface CarpoolRecord extends CarpoolPayload {
+  recordId: string;
+  campusId: CampusId;
+  createdAt: string;
+}
+
+/** 拼车出发时间：优先 date + time，兼容旧版「今天 / 明天 HH:mm」 */
+export function carpoolDepartureMs(item: CarpoolPayload): number | null {
+  if (item.date && item.time) {
+    const ms = new Date(`${item.date}T${item.time}`).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  const matched = /(今天|明天)\s*(\d{1,2}):(\d{2})/.exec(item.time ?? '');
+  if (!matched) return null;
+  const base = new Date();
+  base.setHours(0, 0, 0, 0);
+  if (matched[1] === '明天') base.setDate(base.getDate() + 1);
+  base.setHours(Number(matched[2]), Number(matched[3]), 0, 0);
+  return base.getTime();
+}
+
+/** 拼车单：默认返回三校区全部记录（新发布天然置顶），可选按发起校区轻量筛选 */
+export function listCarpools(campusId?: CampusId): CarpoolRecord[] {
+  const db = readDb();
+  return db.records
+    .filter((r) => r.kind === 'carpool' && (!campusId || r.campusId === campusId))
+    .map((r) => {
+      const payload = r.payload as unknown as CarpoolPayload;
+      const publisher = db.users.find((u) => u.id === (payload.publisherId ?? r.userId));
+      return {
+        ...payload,
+        recordId: r.id,
+        campusId: r.campusId as CampusId,
+        publisherId: payload.publisherId ?? r.userId ?? '',
+        publisherName: payload.publisherName ?? publisher?.name ?? '同学',
+        createdAt: r.createdAt,
+      };
+    });
+}
+
+/** 自由表单发布拼车：写入 CampusRecord(kind='carpool')，立即置顶并同步镜像 */
+export function publishCarpool(input: {
+  campusId: CampusId;
+  from: string;
+  to: string;
+  date: string;
+  time: string;
+  seats: number;
+  note?: string;
+}): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可发布拼车，请先完成认证' };
+  const user = currentUser();
+  const from = input.from.trim();
+  const to = input.to.trim();
+  if (!from) return { ok: false, message: '请填写出发地' };
+  if (!to) return { ok: false, message: '请填写目的地' };
+  if (!input.date || !input.time) return { ok: false, message: '请选择出发日期与时间' };
+  const departure = new Date(`${input.date}T${input.time}`).getTime();
+  if (Number.isNaN(departure)) return { ok: false, message: '出发时间格式不正确' };
+  if (departure <= Date.now()) return { ok: false, message: '出发时间需晚于当前时间' };
+  const seats = Math.max(1, Math.min(4, Math.round(input.seats) || 1));
+  const note = input.note?.trim() ?? '';
+  mutate((db) => {
+    db.records.unshift({
       id: uid('rec'),
-      kind,
-      campusId,
+      kind: 'carpool',
+      campusId: input.campusId,
       userId: user.id,
-      payload,
+      payload: {
+        from,
+        to,
+        date: input.date,
+        time: input.time,
+        seats,
+        note,
+        publisherId: user.id,
+        publisherName: user.name,
+        occupants: [],
+      },
       createdAt: new Date().toISOString(),
-    };
-    db.records.unshift(created);
+    });
   });
-  return created;
+  mirror('carpool-create', { campusId: input.campusId, from, to, date: input.date, time: input.time, seats });
+  logger.info('carpool', `发布拼车 ${from} → ${to} ${input.date} ${input.time}`);
+  return { ok: true, message: `拼车已发布到${CAMPUS_NAME[input.campusId]}，仅本校区同学可见` };
 }
 
-export function removeRecord(recordId: string) {
+/** 取消发布：仅发布人本人可撤回自己的拼车单 */
+export function cancelCarpool(recordId: string): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可取消自己发布的拼车' };
+  const user = currentUser();
+  let result: ActionResult = { ok: false, message: '拼车信息不存在' };
   mutate((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'carpool');
+    if (!rec) return;
+    if (rec.userId !== user.id) {
+      result = { ok: false, message: '只能取消自己发布的拼车' };
+      return;
+    }
     db.records = db.records.filter((r) => r.id !== recordId);
+    result = { ok: true, message: '拼车已取消发布' };
   });
+  if (result.ok) {
+    mirror('carpool-cancel', { recordId });
+    logger.info('carpool', `取消拼车 ${recordId}`);
+  }
+  return result;
 }
 
-/** 拼车大厅占坑：扣减余座、记录乘客并推送确认通知 */
+/** 拼车大厅占坑：扣减余座、记录乘客并同时通知发起人与占坑人 */
 export function joinCarpool(recordId: string): ActionResult {
   if (isGuest()) return { ok: false, message: '登录后可占坑拼车' };
   const user = currentUser();
@@ -1784,26 +2246,52 @@ export function joinCarpool(recordId: string): ActionResult {
   mutate((db) => {
     const rec = db.records.find((r) => r.id === recordId && r.kind === 'carpool');
     if (!rec) return;
-    const seats = Number(rec.payload.seats ?? 0);
-    const occupants = Array.isArray(rec.payload.occupants) ? (rec.payload.occupants as string[]) : [];
+    const payload = rec.payload as unknown as CarpoolPayload;
+    const seats = Number(payload.seats ?? 0);
+    const occupants = Array.isArray(payload.occupants) ? payload.occupants : [];
+    const routeLabel = payload.from && payload.to ? `${payload.from} → ${payload.to}` : payload.route ?? '拼车';
+    if (rec.userId === user.id) {
+      result = { ok: false, message: '这是你发布的拼车，无需重复占坑' };
+      return;
+    }
     if (occupants.includes(user.id)) {
       result = { ok: false, message: '你已经占坑这条拼车了' };
       return;
     }
-    if (seats <= 0) {
-      result = { ok: false, message: '该拼车已满座，换一条同行信息试试' };
+    const departure = carpoolDepartureMs(payload);
+    if (departure !== null && departure <= Date.now()) {
+      result = { ok: false, message: '该拼车已发车，不能再占坑' };
       return;
     }
-    rec.payload = { ...rec.payload, seats: seats - 1, occupants: [...occupants, user.id] };
+    if (seats <= 0) {
+      result = { ok: false, message: '该拼车已满员，换一条同行信息试试' };
+      return;
+    }
+    rec.payload = { ...payload, seats: seats - 1, occupants: [...occupants, user.id] };
     pushNotification(
       db,
       user.id,
       '拼车占坑成功',
-      `${String(rec.payload.route ?? '拼车')} · 余 ${seats - 1} 座，请尽快联系车主确认。`,
+      `${routeLabel} · 还差 ${seats - 1} 人，请尽快联系发起人确认。`,
       'system',
       recordId,
+      '/transport',
     );
-    result = { ok: true, message: `占坑成功，余 ${seats - 1} 座，请联系车主确认` };
+    if (rec.userId && rec.userId !== user.id) {
+      const remain = Math.max(0, seats - 1);
+      pushNotification(
+        db,
+        rec.userId,
+        remain === 0 ? '你的拼车已满员' : '有人加入了你的拼车',
+        remain === 0
+          ? `${user.name} 占下了最后一个位置，「${routeLabel}」已满员。`
+          : `${user.name} 占坑了「${routeLabel}」，当前还差 ${remain} 人。`,
+        'system',
+        recordId,
+        '/transport',
+      );
+    }
+    result = { ok: true, message: `占坑成功，还差 ${seats - 1} 人，请联系发起人确认` };
   });
   if (result.ok) {
     mirror('carpool-join', { recordId });
@@ -1832,12 +2320,19 @@ export function checkInStudy(input: { campusId: CampusId; spotId: string; spotNa
   return { ok: true, message: `已在「${input.spotName}」完成自习打卡` };
 }
 
-/** 校准余座：每个自习点每天一次，奖励 +5 浪花 */
-export function calibrateStudySeats(input: { campusId: CampusId; spotId: string; spotName: string }): ActionResult {
+/** 校准余座：携带真实余座数，每个自习点每天一次，奖励 +5 浪花 */
+export function calibrateStudySeats(input: {
+  campusId: CampusId;
+  spotId: string;
+  spotName: string;
+  available: number;
+}): ActionResult {
   if (isGuest()) return { ok: false, message: '登录后可校准余座' };
+  const available = Math.round(input.available);
+  if (!Number.isFinite(available) || available < 0) return { ok: false, message: '请输入有效余座数' };
   const user = currentUser();
   let result: ActionResult = { ok: false, message: '今日已校准过这个自习点' };
-  mutate((db) => {
+  const saved = runMutation((db) => {
     const refId = `calib_${input.spotId}`;
     const already = db.pointLogs.some(
       (p) => p.userId === user.id && p.refId === refId && isToday(p.createdAt),
@@ -1850,22 +2345,26 @@ export function calibrateStudySeats(input: { campusId: CampusId; spotId: string;
       kind: 'report',
       refId,
       campusId: input.campusId,
+      enforceCap: true,
     });
-    if (!res.ok) {
-      result = { ok: false, message: res.message };
-      return;
-    }
     db.records.unshift({
       id: uid('rec'),
       kind: 'study_checkin',
       campusId: input.campusId,
       userId: user.id,
-      payload: { spotId: input.spotId, spotName: input.spotName, type: 'calibrate', at: new Date().toISOString() },
+      payload: {
+        spotId: input.spotId,
+        spotName: input.spotName,
+        type: 'calibrate',
+        available,
+        at: new Date().toISOString(),
+      },
       createdAt: new Date().toISOString(),
     });
-    pushNotification(db, user.id, '余座校准成功', `「${input.spotName}」余座数据已更新，浪花 +5。`, 'system', refId);
-    result = { ok: true, message: '校准成功，余座已更新，浪花 +5' };
+    pushNotification(db, user.id, '余座校准成功', `「${input.spotName}」余座数据已更新，${res.message}。`, 'system', refId);
+    result = { ok: true, message: `校准成功，余座已更新，${res.message}` };
   });
+  if (!saved) return quotaFail();
   if (result.ok) {
     mirror('study-calibrate', { spotId: input.spotId });
     logger.info('study', `校准余座 ${input.spotName}`);
@@ -1873,14 +2372,112 @@ export function calibrateStudySeats(input: { campusId: CampusId; spotId: string;
   return result;
 }
 
-export function listTimetable(): (TimetableSlot & { recordId: string })[] {
-  return getRecordPayloads<TimetableSlot>('timetable').sort((a, b) =>
-    a.weekday === b.weekday ? a.startSlot - b.startSlot : a.weekday - b.weekday,
+/** 自习页回显：今日打卡 / 校准点与已提交的空教室借用，重进页面不丢状态 */
+export function getStudyTodayState(campusId: CampusId): {
+  checked: string[];
+  calibrated: string[];
+  borrowedRooms: string[];
+} {
+  if (isGuest()) return { checked: [], calibrated: [], borrowedRooms: [] };
+  const userId = currentUser().id;
+  const checked: string[] = [];
+  const calibrated: string[] = [];
+  const borrowedRooms: string[] = [];
+  readDb().records.forEach((r) => {
+    if (r.userId !== userId) return;
+    const payload = r.payload as { spotId?: string; type?: string; title?: string; status?: string };
+    if (r.kind === 'study_checkin' && r.campusId === campusId && isToday(r.createdAt)) {
+      if (payload.type === 'checkin' && payload.spotId) checked.push(payload.spotId);
+      if (payload.type === 'calibrate' && payload.spotId) calibrated.push(payload.spotId);
+    }
+    if (r.kind === 'aolan_req' && r.campusId === campusId && payload.type === '空教室借用') {
+      if (payload.status !== '已驳回' && payload.title) borrowedRooms.push(payload.title.replace(' 借用申请', ''));
+    }
+  });
+  return { checked, calibrated, borrowedRooms };
+}
+
+/** 今日各馆最新校准余座：自律页与首页读取时覆盖 AI 估算值 */
+export function getTodaySeatCalibrations(campusId: CampusId): Record<string, number> {  const latest: Record<string, { at: string; available: number }> = {};
+  readDb().records.forEach((r) => {
+    if (r.kind !== 'study_checkin' || r.campusId !== campusId || !isToday(r.createdAt)) return;
+    const payload = r.payload as { spotId?: string; type?: string; available?: number };
+    if (payload.type !== 'calibrate' || !payload.spotId || typeof payload.available !== 'number') return;
+    const prev = latest[payload.spotId];
+    if (!prev || prev.at < r.createdAt) latest[payload.spotId] = { at: r.createdAt, available: payload.available };
+  });
+  return Object.keys(latest).reduce<Record<string, number>>((map, key) => {
+    map[key] = Math.max(0, Math.round(latest[key].available));
+    return map;
+  }, {});
+}
+
+/** 统一余座视图：AI 估算 + 今日真实校准合并，首页 / 自习页 / AI 快照共用 */
+export function getCalibratedLibrarySeats(campusId: CampusId) {
+  const calibrations = getTodaySeatCalibrations(campusId);
+  return getLibrarySeats(campusId).map((seat) =>
+    typeof calibrations[seat.id] === 'number'
+      ? { ...seat, available: Math.min(seat.total, calibrations[seat.id]) }
+      : seat,
   );
 }
 
+/** 番茄专注完成：记录一次自习并发放 +5 浪花（每日上限 2 次） */
+export function completeFocusSession(input: {
+  campusId: CampusId;
+  spotId: string;
+  spotName: string;
+  minutes: number;
+}): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可记录专注时长' };
+  const user = currentUser();
+  let result: ActionResult = { ok: true, message: '专注完成，今日奖励已达 2 次上限，仍可继续计时' };
+  const saved = runMutation((db) => {
+    const now = new Date().toISOString();
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'study_checkin',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: { spotId: input.spotId, spotName: input.spotName, type: 'focus', minutes: input.minutes, at: now },
+      createdAt: now,
+    });
+    const rewarded = db.pointLogs.filter(
+      (p) => p.userId === user.id && p.reason.startsWith('番茄专注') && isToday(p.createdAt),
+    ).length;
+    if (rewarded >= 2) return;
+    const res = award(db, {
+      userId: user.id,
+      amount: 5,
+      reason: `番茄专注 · ${input.spotName}`,
+      kind: 'system',
+      refId: `focus_${Date.now()}`,
+      campusId: input.campusId,
+      enforceCap: true,
+    });
+    result = { ok: true, message: `专注 ${input.minutes} 分钟完成，${res.message}` };
+  });
+  if (!saved) return quotaFail();
+  mirror('study-focus', { spotId: input.spotId });
+  logger.info('study', `番茄专注完成 ${input.spotName}`);
+  return result;
+}
+
+export function listTimetable(): (TimetableSlot & { recordId: string })[] {
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return readDb()
+    .records.filter((r) => r.kind === 'timetable' && r.userId === userId)
+    .map((r) => ({ ...(r.payload as object), recordId: r.id }) as TimetableSlot & { recordId: string })
+    .sort((a, b) => (a.weekday === b.weekday ? a.startSlot - b.startSlot : a.weekday - b.weekday));
+}
+
 export function listGrades(): GradeItem[] {
-  return getRecordPayloads<GradeItem>('grade');
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return readDb()
+    .records.filter((r) => r.kind === 'grade' && r.userId === userId)
+    .map((r) => r.payload as unknown as GradeItem);
 }
 
 export function gradePoint(score: number): number {
@@ -1898,10 +2495,15 @@ export function gradePoint(score: number): number {
 
 export function gpaOf(grades: GradeItem[]): { gpa: number; credits: number; weighted: number } {
   const credits = grades.reduce((s, g) => s + g.credit, 0);
-  const weighted = credits
-    ? grades.reduce((s, g) => s + gradePoint(g.score) * g.credit, 0) / credits
-    : 0;
-  return { gpa: Math.round(weighted * 100) / 100, credits, weighted };
+  // 百分制学分加权平均
+  const weighted = credits ? grades.reduce((s, g) => s + g.score * g.credit, 0) / credits : 0;
+  // 4.0 制学分加权绩点
+  const gpa = credits ? grades.reduce((s, g) => s + gradePoint(g.score) * g.credit, 0) / credits : 0;
+  return {
+    gpa: Math.round(gpa * 100) / 100,
+    credits,
+    weighted: Math.round(weighted * 100) / 100,
+  };
 }
 
 const WEEKDAY_MAP: Record<string, number> = {
@@ -1967,7 +2569,7 @@ export function applyJob(career: CareerItem): ActionResult {
       },
       createdAt: new Date().toISOString(),
     });
-    pushNotification(db, user.id, '投递已记录', `${career.company} · ${career.title}，进度可在投递看板查看。`, 'academic', career.id);
+    pushNotification(db, user.id, '投递已记录', `${career.company} · ${career.title}，进度可在投递看板查看。`, 'academic', career.id, '/academics?tab=career');
   });
   mirror('job-apply', { careerId: career.id });
   return { ok: true, message: `已加入投递看板 · ${career.company}` };
@@ -2002,7 +2604,8 @@ export function kaoyanCheckIn(): ActionResult {
   const user = currentUser();
   if (hasKaoyanCheckinToday(user.id)) return { ok: false, message: '今天已经打过卡了，明天继续保持' };
   let points = 0;
-  mutate((db) => {
+  let message = '考研打卡成功，稳住节奏';
+  const saved = runMutation((db) => {
     db.records.unshift({
       id: uid('rec'),
       kind: 'kaoyan_checkin',
@@ -2017,10 +2620,13 @@ export function kaoyanCheckIn(): ActionResult {
       reason: '考研打卡',
       kind: 'activity',
       campusId: user.homeCampusId,
+      enforceCap: true,
     });
-    points = res.message.includes('+') ? 5 : 0;
+    points = res.awarded;
+    message = `考研打卡成功，${res.message}，稳住节奏`;
   });
-  return { ok: true, message: '考研打卡成功，浪花 +5，稳住节奏', points };
+  if (!saved) return quotaFail();
+  return { ok: true, message, points };
 }
 
 /** 公开蹭课组队：按课表节次聚合 */
@@ -2079,14 +2685,50 @@ export function isCareerJoined(careerId: string): boolean {
   return listTimetable().some((t) => (t as TimetableSlot & { careerId?: string }).careerId === careerId);
 }
 
+/** 小时 → 课表节次（仅用于宣讲会精准落座） */
+function slotOfHour(hour: number): number {
+  if (hour <= 8) return 1;
+  if (hour === 9) return 2;
+  if (hour === 10) return 3;
+  if (hour === 11) return 4;
+  if (hour === 12) return 4;
+  if (hour === 13) return 5;
+  if (hour === 14) return 5;
+  if (hour === 15) return 6;
+  if (hour === 16) return 6;
+  if (hour === 17) return 7;
+  if (hour === 18) return 8;
+  if (hour === 19) return 9;
+  if (hour === 20) return 9;
+  if (hour === 21) return 10;
+  if (hour === 22) return 11;
+  return Math.min(12, SLOT_TIMES.length);
+}
+
 export function joinCareerTalk(career: CareerItem): ActionResult {
   const user = currentUser();
   if (isGuest()) return { ok: false, message: '登录后可加入课表' };
+  if (career.type !== 'talk') return { ok: false, message: '校招岗位不支持加入课表，请前往宣讲会卡片操作' };
   if (isCareerJoined(career.id)) return { ok: false, message: '该宣讲会已在你的课表中' };
   const weekday = Object.keys(WEEKDAY_MAP).find((k) => career.time.includes(k)) ?? '周三';
   const wd = WEEKDAY_MAP[weekday];
-  const slotStart = career.time.includes('19:') ? 9 : career.time.includes('14:') || career.time.includes('15:') ? 7 : 3;
-  mutate((db) => {
+  const times = career.time.match(/(\d{1,2}):(\d{2})(?:\s*[-~至]\s*(\d{1,2}):(\d{2}))?/);
+  const startHour = times ? Number(times[1]) : 19;
+  const hasRange = Boolean(times && times[3]);
+  const endHour = hasRange && times ? Number(times[3]) : startHour + 1;
+  const startSlot = Math.max(1, Math.min(SLOT_TIMES.length, slotOfHour(startHour)));
+  const endSlot = hasRange
+    ? Math.max(startSlot, Math.min(SLOT_TIMES.length, slotOfHour(endHour)))
+    : Math.min(SLOT_TIMES.length, startSlot + 1);
+  /* 一次性宣讲绑定真实落点周：教学周写「第 N 周」，假期写「周次 YYYY-MM-DD」 */
+  const todayWeekday = new Date().getDay() === 0 ? 7 : new Date().getDay();
+  const targetDate = addDays(new Date(), (wd - todayWeekday + 7) % 7);
+  const targetMonday = mondayOf(targetDate);
+  const targetWeek = weekInfoOfMonday(targetMonday);
+  const weeks =
+    targetWeek.week !== null ? `第 ${targetWeek.week} 周` : `周次 ${formatIsoDate(targetMonday)}`;
+  let saved = false;
+  const ok = runMutation((db) => {
     db.records.unshift({
       id: uid('rec'),
       kind: 'timetable',
@@ -2097,23 +2739,26 @@ export function joinCareerTalk(career: CareerItem): ActionResult {
         name: `${career.company} 宣讲会`,
         teacher: '企业 HR',
         weekday: wd,
-        startSlot: slotStart,
-        endSlot: slotStart + 1,
-        weeks: '本周',
+        startSlot,
+        endSlot,
+        weeks,
+        rawTime: career.time,
         location: career.place,
         slotType: 'career_talk',
         careerId: career.id,
       },
       createdAt: new Date().toISOString(),
     });
-    pushNotification(db, user.id, '宣讲会已加入课表', `${career.title} · ${career.time} · ${career.place}`, 'academic', career.id);
-    const ach = unlock(db, 'career_linker');
+    pushNotification(db, user.id, '宣讲会已加入课表', `${career.title} · ${career.time} · ${career.place}`, 'academic', career.id, '/timetable');
+    const ach = unlock(db, user.id, 'career_linker');
     if (ach) {
       pushNotification(db, user.id, `解锁成就「${ach.title}」`, ach.desc, 'system');
     }
+    saved = true;
   });
+  if (!ok || !saved) return quotaFail();
   mirror('career-join', { careerId: career.id });
-  return { ok: true, message: `已写入课表：${weekday}第 ${slotStart}-${slotStart + 1} 节` };
+  return { ok: true, message: `已写入课表：${weekday}第 ${startSlot}-${endSlot} 节（${weeks}）` };
 }
 
 export function listResources(): (ResourceItem & { recordId: string })[] {
@@ -2135,6 +2780,16 @@ export function downloadResource(recordId: string): ActionResult {
   if (!isMine && getPoints(user.id) < RESOURCE_DOWNLOAD_COST) {
     return { ok: false, message: `下载需 ${RESOURCE_DOWNLOAD_COST} 浪花，当前积分不足` };
   }
+  /* 先触发真实文件下载，确认后再扣分与分成 */
+  const downloaded = triggerResourceDownload({
+    recordId,
+    title: payload.title,
+    ext: payload.type,
+    course: payload.course,
+    uploader: payload.uploader,
+    content: payload.desc,
+  });
+  if (!downloaded) return { ok: false, message: '浏览器拦截了下载，请允许下载后重试' };
   let sharedTo = '';
   mutate((d) => {
     const target = d.records.find((r) => r.id === recordId);
@@ -2159,6 +2814,15 @@ export function downloadResource(recordId: string): ActionResult {
         kind: 'activity',
         refId: recordId,
       });
+      pushNotification(
+        d,
+        uploader.id,
+        '你的资料被下载',
+        `「${p.title}」被 ${user.name} 下载，${RESOURCE_UPLOADER_SHARE} 分分成已到账。`,
+        'academic',
+        recordId,
+        '/academics?tab=resources',
+      );
       sharedTo = uploader.name;
     }
   });
@@ -2173,10 +2837,24 @@ export function downloadResource(recordId: string): ActionResult {
 
 /* ------------------------------ 车辆 / 亲友入校报备 ------------------------------ */
 
-export function listGatePasses(campusId?: CampusId): (GatePass & { recordId: string })[] {
+/** 内部全量读取：仅本人与后勤审批端通过下方两个接口访问 */
+function allGatePasses(campusId?: CampusId): (GatePass & { recordId: string })[] {
   return getRecordPayloads<GatePass>('gate_pass')
     .filter((p) => (campusId ? p.campusId === campusId : true))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** 学生 / 教师个人端：仅返回本人报备单，游客返回空，绝不暴露他人隐私 */
+export function listMyGatePasses(campusId?: CampusId): (GatePass & { recordId: string })[] {
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return allGatePasses(campusId).filter((p) => p.applicantId === userId);
+}
+
+/** 后勤审批端：非 staff 返回空 */
+export function listStaffGatePasses(campusId?: CampusId): (GatePass & { recordId: string })[] {
+  if (isGuest() || currentUser().role !== 'staff') return [];
+  return allGatePasses(campusId);
 }
 
 export function createGatePass(input: {
@@ -2190,6 +2868,9 @@ export function createGatePass(input: {
 }): ActionResult {
   if (isGuest()) return { ok: false, message: '登录后可提交入校报备' };
   if (!input.name.trim()) return { ok: false, message: '请填写访客姓名' };
+  if (!input.date || input.date < localToday()) {
+    return { ok: false, message: '入校日期不能为空，也不能早于今天' };
+  }
   if (input.visitType !== '亲友步行入校' && !input.plate?.trim()) {
     return { ok: false, message: '车辆入校请填写车牌号' };
   }
@@ -2199,7 +2880,7 @@ export function createGatePass(input: {
     campusId: input.campusId,
     visitType: input.visitType,
     name: input.name.trim(),
-    plate: input.plate?.trim() || undefined,
+    plate: input.visitType === '亲友步行入校' ? undefined : input.plate?.trim() || undefined,
     reason: input.reason,
     date: input.date,
     slot: input.slot,
@@ -2208,7 +2889,7 @@ export function createGatePass(input: {
     applicantName: user.name,
     createdAt: new Date().toISOString(),
   };
-  mutate((db) => {
+  const saved = runMutation((db) => {
     db.records.unshift({
       id: uid('rec'),
       kind: 'gate_pass',
@@ -2218,22 +2899,23 @@ export function createGatePass(input: {
       createdAt: pass.createdAt,
     });
   });
+  if (!saved) return quotaFail();
   mirror('gate-pass', { passId: pass.id });
   logger.info('gate', `入校报备提交 ${pass.id}`);
   return { ok: true, message: '报备已提交，保卫处审批后会推送通行凭证' };
 }
 
-/** 后勤一键批准：写入凭证码并给学生推送红点通知 */
+/** 后勤一键批准：仅待审批可操作，写入凭证码并给学生推送红点通知 */
 export function approveGatePass(recordId: string): ActionResult {
   const user = currentUser();
   if (user.role !== 'staff') return { ok: false, message: '仅后勤服务端可审批入校报备' };
   let result: ActionResult = { ok: false, message: '报备单不存在' };
-  mutate((db) => {
+  const saved = runMutation((db) => {
     const rec = db.records.find((r) => r.id === recordId && r.kind === 'gate_pass');
     if (!rec) return;
     const pass = rec.payload as unknown as GatePass;
-    if (pass.status === '已批准') {
-      result = { ok: false, message: '该报备已批准，凭证已发送给申请人' };
+    if (pass.status !== '待审批') {
+      result = { ok: false, message: '该报备已处理，不能重复审批' };
       return;
     }
     pass.status = '已批准';
@@ -2250,6 +2932,7 @@ export function approveGatePass(recordId: string): ActionResult {
     );
     result = { ok: true, message: `已批准 · 凭证码 ${pass.code}` };
   });
+  if (!saved) return quotaFail();
   if (result.ok) {
     mirror('gate-pass-approve', { recordId });
     logger.info('gate', `入校报备审批通过 ${recordId}`);
@@ -2257,25 +2940,30 @@ export function approveGatePass(recordId: string): ActionResult {
   return result;
 }
 
-export function rejectGatePass(recordId: string, reason = '时段冲突，请调整来访时间'): ActionResult {
+export const GATE_REJECT_REASONS = ['时段冲突', '信息待补充', '校门临时管控'] as const;
+
+export function rejectGatePass(recordId: string, reason = '时段冲突'): ActionResult {
   if (currentUser().role !== 'staff') return { ok: false, message: '仅后勤服务端可审批入校报备' };
+  const finalReason = GATE_REJECT_REASONS.includes(reason as (typeof GATE_REJECT_REASONS)[number])
+    ? reason
+    : GATE_REJECT_REASONS[0];
   let result: ActionResult = { ok: false, message: '报备单不存在' };
-  mutate((db) => {
+  const saved = runMutation((db) => {
     const rec = db.records.find((r) => r.id === recordId && r.kind === 'gate_pass');
     if (!rec) return;
     const pass = rec.payload as unknown as GatePass;
+    if (pass.status !== '待审批') {
+      result = { ok: false, message: '该报备已处理，不能重复审批' };
+      return;
+    }
     pass.status = '已驳回';
-    pass.note = reason;
+    pass.note = finalReason;
     rec.payload = pass as unknown as Record<string, unknown>;
-    pushNotification(db, pass.applicantId, '入校报备未通过', `${pass.name}：${reason}`, 'system', pass.id);
-    result = { ok: true, message: '已驳回并通知申请人' };
+    pushNotification(db, pass.applicantId, '入校报备未通过', `${pass.name}：${finalReason}`, 'system', pass.id);
+    result = { ok: true, message: `已驳回并通知申请人（${finalReason}）` };
   });
+  if (!saved) return quotaFail();
   return result;
-}
-
-/** 待审批入校报备数量（后勤工作台角标） */
-export function pendingGatePassCount(campusId: CampusId): number {
-  return listGatePasses(campusId).filter((p) => p.status === '待审批').length;
 }
 
 /* ------------------------------ 班级群接龙 ------------------------------ */
@@ -2288,12 +2976,803 @@ export interface ClassGroupCheckin {
   confirmed: number;
   deadline: string;
   campusId: CampusId;
+  confirmedBy?: string[];
 }
 
 export function listClassGroups(campusId?: CampusId): (ClassGroupCheckin & { recordId: string })[] {
   return getRecordPayloads<ClassGroupCheckin>('class_group')
     .filter((g) => (campusId ? g.campusId === campusId : true))
     .sort((a, b) => b.confirmed - a.confirmed);
+}
+
+/** 班导师或具备班级职务的班委才可发起班级通知 / 投票 / 接龙 */
+export function canManageClass(user: User = currentUser()): boolean {
+  return user.role === 'teacher' || Boolean(user.classDuty);
+}
+
+const RELAY_WEEKDAY: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+
+/** 解析接龙截止时间：已截止 / 今晚 / 明天 / 本周X / 下周X HH:mm */
+function relayDeadlineMs(deadline: string): number | null {
+  const text = (deadline || '').trim();
+  if (!text) return null;
+  if (text.includes('已截止')) return 0;
+  const matched = text.match(/(今天|今晚|明天|本周([一二三四五六日天])|下周([一二三四五六日天]))?\s*(\d{1,2}):(\d{2})/);
+  if (!matched) return null;
+  const label = matched[1] ?? '';
+  const hour = Number(matched[4]);
+  const minute = Number(matched[5]);
+  let base = new Date();
+  base.setHours(0, 0, 0, 0);
+  if (label === '明天') base = addDays(base, 1);
+  else if (label.startsWith('本周') && matched[2]) base = addDays(mondayOf(base), RELAY_WEEKDAY[matched[2]] - 1);
+  else if (label.startsWith('下周') && matched[3]) base = addDays(mondayOf(base), 7 + RELAY_WEEKDAY[matched[3]] - 1);
+  base.setHours(hour, minute, 0, 0);
+  return base.getTime();
+}
+
+/** 接龙是否已过截止时间 */
+export function isRelayExpired(deadline: string): boolean {
+  const ms = relayDeadlineMs(deadline);
+  return ms !== null && ms <= Date.now();
+}
+
+/** 班级群接龙「收到确认」：确认人数 +1，并同步首页早报待确认数 */
+export function confirmClassGroup(recordId: string): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可确认班级群接龙' };
+  const user = currentUser();
+  let result: ActionResult = { ok: false, message: '接龙不存在' };
+  mutate((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'class_group');
+    if (!rec) return;
+    const group = rec.payload as unknown as ClassGroupCheckin;
+    if (isRelayExpired(group.deadline)) {
+      result = { ok: false, message: '该接龙已截止，无法继续确认' };
+      return;
+    }
+    const groupWithMeta = group as ClassGroupCheckin & { confirmedBy?: string[] };
+    const confirmedBy = groupWithMeta.confirmedBy ?? [];
+    if (confirmedBy.includes(user.id)) {
+      result = { ok: false, message: '你已确认过这条接龙' };
+      return;
+    }
+    if (group.confirmed >= group.need) {
+      result = { ok: false, message: '该接龙已全部确认' };
+      return;
+    }
+    group.confirmed += 1;
+    groupWithMeta.confirmedBy = [...confirmedBy, user.id];
+    rec.payload = group as unknown as Record<string, unknown>;
+    pushNotification(db, user.id, `已确认「${group.title}」`, `${group.groupName} · ${group.confirmed}/${group.need} 已确认`, 'system');
+    result = { ok: true, message: '已确认，班级群接龙进度 +1' };
+  });
+  if (result.ok) {
+    mirror('class-group-confirm', { recordId });
+    logger.info('square', `班级群接龙确认 ${recordId}`);
+  }
+  return result;
+}
+
+/* ------------------------------ 班级群协作扩展 ------------------------------ */
+
+/** 同班示例姓名：仅用于接龙名单展示，不含真实隐私数据 */
+const CLASSMATE_POOL = [
+  '陈禹', '林溪', '周唯', '沈知远', '许棠', '顾言', '苏念', '陆知遥', '程屿', '江晚',
+  '许清和', '温言', '谢云舟', '唐棠', '宋清越', '韩沐', '叶清', '秦嘉', '方知有', '孟想',
+  '魏来', '夏知微', '程星野', '林致远', '江南', '沈星河', '周予安', '顾清欢', '陆川', '许知意',
+  '陈嘉树', '李归舟', '宋知夏', '王砚', '赵清川',
+];
+
+/** 接龙花名册：按 need 动态生成完整本班同学名单，池不足时补「同学 N」 */
+export function classRelayRoster(
+  group: { need: number; confirmed: number; confirmedBy?: string[] },
+  userId?: string,
+): { confirmedNames: string[]; unconfirmedNames: string[] } {
+  const mine = !!userId && (group.confirmedBy ?? []).includes(userId);
+  const fromPool = Math.max(0, Math.min(group.confirmed - (mine ? 1 : 0), group.need));
+  const nameAt = (index: number) => CLASSMATE_POOL[index] ?? `同学${index + 1}`;
+  const confirmedNames = Array.from({ length: fromPool }, (_, i) => nameAt(i));
+  if (mine) confirmedNames.unshift('我');
+  /* 本人未确认且接龙未满员时，未确认名单补入「我」，保证人数与 confirmed/need 真实吻合 */
+  const includeMe = !!userId && !mine && group.confirmed < group.need;
+  const rest = Math.max(0, Math.min(group.need - group.confirmed - (includeMe ? 1 : 0), 4));
+  const unconfirmedNames = Array.from({ length: rest }, (_, i) => nameAt(fromPool + i));
+  if (includeMe) unconfirmedNames.unshift('我');
+  return { confirmedNames, unconfirmedNames };
+}
+
+export interface ClassVoteOption {
+  id: string;
+  label: string;
+  count: number;
+}
+
+export interface ClassVoteResult {
+  id: string;
+  title: string;
+  options: ClassVoteOption[];
+  mine?: string;
+}
+
+const CLASS_VOTE = {
+  id: 'vote_review',
+  title: '期末答疑加课时间',
+  options: [
+    { id: 'wed', label: '周三 19:00', base: 9 },
+    { id: 'thu', label: '周四 19:00', base: 6 },
+    { id: 'sat', label: '周六 10:00', base: 4 },
+  ],
+};
+
+interface ClassVoteCast {
+  scope?: string;
+  voteId?: string;
+  optionId?: string;
+  userId?: string;
+  campusId?: CampusId;
+}
+
+interface ClassVoteDef {
+  id: string;
+  title: string;
+  options: { id: string; label: string }[];
+  creator: string;
+  roleLabel: string;
+  campusId?: CampusId;
+  createdAt: string;
+}
+
+function classVoteCasts(db: ReturnType<typeof readDb>): ClassVoteCast[] {
+  return db.records
+    .filter((r) => r.kind === 'notification')
+    .map((r) => r.payload as ClassVoteCast)
+    .filter((p) => p.scope === 'class_vote');
+}
+
+function listClassVoteDefs(): ClassVoteDef[] {
+  return readDb()
+    .records.filter((r) => r.kind === 'notification')
+    .map((r) => r.payload as unknown as ClassVoteDef & { scope?: string })
+    .filter((p) => p.scope === 'class_vote_def')
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** 班级投票全量：内置轻投票 + 老师 / 同学发起的投票，按校区隔离 */
+export function listClassVotes(campusId?: CampusId): ClassVoteResult[] {
+  const db = readDb();
+  const casts = classVoteCasts(db).filter((v) => !campusId || v.campusId === campusId);
+  const userId = isGuest() ? undefined : currentUser().id;
+  const builtin: ClassVoteResult = {
+    id: CLASS_VOTE.id,
+    title: CLASS_VOTE.title,
+    mine: casts.find((v) => v.voteId === CLASS_VOTE.id && v.userId === userId)?.optionId,
+    options: CLASS_VOTE.options.map((o) => ({
+      id: o.id,
+      label: o.label,
+      count: o.base + casts.filter((v) => v.voteId === CLASS_VOTE.id && v.optionId === o.id).length,
+    })),
+  };
+  const custom = listClassVoteDefs()
+    .filter((def) => !campusId || def.campusId === campusId)
+    .map((def) => ({
+      id: def.id,
+      title: def.title,
+      mine: casts.find((v) => v.voteId === def.id && v.userId === userId)?.optionId,
+      options: def.options.map((o) => ({
+        id: o.id,
+        label: o.label,
+        count: casts.filter((v) => v.voteId === def.id && v.optionId === o.id).length,
+      })),
+    }));
+  return [builtin, ...custom];
+}
+
+/** 班级轻投票：每人每个投票只能投一次，票数持久化递增 */
+export function castClassVote(optionId: string, voteId = CLASS_VOTE.id, campusId?: CampusId): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可参与班级投票' };
+  const user = currentUser();
+  const vote = listClassVotes(campusId).find((v) => v.id === voteId);
+  if (!vote) return { ok: false, message: '投票不存在' };
+  if (!vote.options.some((o) => o.id === optionId)) return { ok: false, message: '投票选项不存在' };
+  if (vote.mine) return { ok: false, message: '你已经投过票啦' };
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId,
+      userId: user.id,
+      payload: { scope: 'class_vote', voteId, optionId, userId: user.id, campusId },
+      createdAt: new Date().toISOString(),
+    });
+  });
+  return { ok: true, message: '投票成功，已同步班级群' };
+}
+
+/** 老师 / 同学发起新班级投票（2~3 个选项），并同步一条群聊提示 */
+export function createClassVote(input: { campusId: CampusId; title: string; options: string[] }): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可以发起班级投票' };
+  const user = currentUser();
+  if (!canManageClass(user)) return { ok: false, message: '仅班导师与班委可以发起投票' };
+  const title = input.title.trim();
+  const options = input.options.map((o) => o.trim()).filter(Boolean);
+  if (!title) return { ok: false, message: '请填写投票标题' };
+  if (options.length < 2) return { ok: false, message: '至少需要 2 个投票选项' };
+  const roleLabel = user.role === 'teacher' ? '班导师' : user.classDuty ?? '班委';
+  const now = new Date().toISOString();
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_vote_def',
+        id: uid('vote'),
+        title,
+        options: options.slice(0, 3).map((label, i) => ({ id: `o${i + 1}`, label })),
+        creator: user.name,
+        roleLabel,
+        campusId: input.campusId,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_chat',
+        id: uid('cm'),
+        author: user.name,
+        roleLabel,
+        campusId: input.campusId,
+        content: `发起了班级投票「${title}」，快来投一票`,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+  });
+  mirror('class-vote-create', { title });
+  logger.info('square', `发起班级投票 ${title}`);
+  return { ok: true, message: '投票已发布，并同步到班级群聊' };
+}
+
+/** 老师 / 班委发起新接龙，并同步一条群聊提示 */
+export function createClassRelay(input: { campusId: CampusId; title: string; deadline?: string }): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可以发起班级接龙' };
+  const user = currentUser();
+  if (!canManageClass(user)) return { ok: false, message: '仅班导师与班委可以发起接龙' };
+  const title = input.title.trim();
+  if (!title) return { ok: false, message: '请填写接龙标题' };
+  const roleLabel = user.role === 'teacher' ? '班导师' : user.classDuty ?? '班委';
+  const deadline = input.deadline?.trim() || '本周日 22:00';
+  if (relayDeadlineMs(deadline) !== null && isRelayExpired(deadline)) {
+    return { ok: false, message: '截止时间不能早于当前时间' };
+  }
+  const now = new Date().toISOString();
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'class_group',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        id: uid('cg'),
+        groupName: CLASS_NAME[input.campusId],
+        title,
+        need: 36,
+        confirmed: 0,
+        deadline,
+        campusId: input.campusId,
+      },
+      createdAt: now,
+    });
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_chat',
+        id: uid('cm'),
+        author: user.name,
+        roleLabel,
+        campusId: input.campusId,
+        content: `发起了班级接龙「${title}」，请于 ${deadline} 前确认`,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+  });
+  mirror('class-relay-create', { title });
+  logger.info('square', `发起班级接龙 ${title}`);
+  return { ok: true, message: '接龙已发起，并同步到班级群聊' };
+}
+
+/* ------------------------------ 班级群（通知 / 群聊 / 名录） ------------------------------ */
+
+export interface ClassNotice {
+  id: string;
+  title: string;
+  content: string;
+  author: string;
+  roleLabel: string;
+  tag: '课程通知' | '班务通知' | '作业提醒';
+  needReply: boolean;
+  groupRecordId?: string;
+  createdAt: string;
+}
+
+export interface ClassChatMessage {
+  id: string;
+  author: string;
+  roleLabel: string;
+  content: string;
+  createdAt: string;
+}
+
+const CLASS_NAME: Record<CampusId, string> = {
+  jiangning: '2024 级水利水电工程 2 班',
+  xikanglu: '2024 级水文与水资源工程 1 班',
+  changzhou: '2024 级智慧水利 1 班',
+};
+
+const CLASS_NOTICE_SEEDS: Omit<ClassNotice, 'createdAt'>[] = [
+  {
+    id: 'class-notice-1',
+    title: '水力学课程调课与集中答疑安排',
+    content: '本周四第 3-4 节调至周五第 5-6 节，地点不变；周四晚 19:00 在闻天馆 302 集中答疑。',
+    author: '张教授',
+    roleLabel: '班导师',
+    tag: '课程通知',
+    needReply: false,
+  },
+  {
+    id: 'class-notice-2',
+    title: '奖助学金材料提交与体测补测通知',
+    content: '奖助学金材料请于本周五前交至班长；体测缺项同学周六上午在文体中心补测。',
+    author: '李老师',
+    roleLabel: '辅导员',
+    tag: '班务通知',
+    needReply: false,
+  },
+  {
+    id: 'class-notice-3',
+    title: '寒假离校安全登记',
+    content: '请填写离校时间与去向，宿舍最后离开的同学负责断电关窗，注意旅途安全。',
+    author: '李老师',
+    roleLabel: '辅导员',
+    tag: '班务通知',
+    needReply: false,
+  },
+  {
+    id: 'class-notice-4',
+    title: '《水力学》大作业截止提醒',
+    content: '课程大作业本周五 23:59 截止，提交至班级共享盘，文件命名「学号-姓名-水力学」。',
+    author: '林溪',
+    roleLabel: '学委',
+    tag: '作业提醒',
+    needReply: false,
+  },
+];
+
+const CLASS_CHAT_SEEDS: Omit<ClassChatMessage, 'createdAt'>[] = [
+  { id: 'chat-1', author: '张教授', roleLabel: '班导师', content: '课件已更新到班级共享盘，明晚答疑见。' },
+  { id: 'chat-2', author: '李老师', roleLabel: '辅导员', content: '降温了，晚归的同学记得加件外套，注意安全。' },
+  { id: 'chat-3', author: '林溪', roleLabel: '学委', content: '水力学作业第 3 题有同学要一起讨论吗？' },
+  { id: 'chat-4', author: '陈禹', roleLabel: '班长', content: '离校登记表我置顶了，大家抽空填一下。' },
+  { id: 'chat-5', author: '沈知远', roleLabel: '同学', content: '图书馆四楼今晚还有空位，冲。' },
+];
+
+export function classGroupName(campusId: CampusId): string {
+  return CLASS_NAME[campusId];
+}
+
+const CLASS_META: Record<CampusId, { college: string; motto: string }> = {
+  jiangning: { college: '水利水电学院', motto: '上善若水，笃学敦行' },
+  xikanglu: { college: '水文水资源学院', motto: '河海不择细流，故能就其深' },
+  changzhou: { college: '新能源学院', motto: '知行合一，向水而生' },
+};
+
+/** 班级基本信息：班级全称、学院、校区、人数与班训 */
+export function classGroupMeta(campusId: CampusId): {
+  name: string;
+  college: string;
+  campus: string;
+  size: number;
+  motto: string;
+} {
+  return { name: CLASS_NAME[campusId], campus: CAMPUS_NAME_SHORT(campusId), size: 36, ...CLASS_META[campusId] };
+}
+
+function classNoticeRecords(db: ReturnType<typeof readDb>) {
+  return db.records
+    .filter((r) => r.kind === 'notification')
+    .map((r) => r.payload as unknown as ClassNotice & { scope?: string; campusId?: CampusId })
+    .filter((p) => p.scope === 'class_notice');
+}
+
+export function listClassNotices(campusId: CampusId): ClassNotice[] {
+  /* 只取本校区记录，绝不用浏览校区覆盖原记录 campusId */
+  const published = classNoticeRecords(readDb())
+    .filter((p) => p.campusId === campusId)
+    .map((p) => p as ClassNotice);
+  const base = CLASS_NOTICE_SEEDS.map((n, index) => ({
+    ...n,
+    createdAt: new Date(Date.now() - (index + 1) * 3600_000).toISOString(),
+  }));
+  return [...published, ...base];
+}
+
+export function publishClassNotice(input: {
+  campusId: CampusId;
+  title: string;
+  content: string;
+  tag: ClassNotice['tag'];
+  needReply: boolean;
+}): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可发布班级通知' };
+  const user = currentUser();
+  if (!canManageClass(user)) return { ok: false, message: '仅班导师与班委可发布班级通知，同学请使用群聊互动' };
+  const title = input.title.trim();
+  if (!title) return { ok: false, message: '请填写通知标题' };
+  const roleLabel = user.role === 'teacher' ? '班导师' : user.classDuty ?? '班委';
+  let result: ActionResult = { ok: true, message: '班级通知已发布' };
+  mutate((db) => {
+    let groupRecordId: string | undefined;
+    if (input.needReply) {
+      const recordId = uid('rec');
+      groupRecordId = recordId;
+      db.records.unshift({
+        id: recordId,
+        kind: 'class_group',
+        campusId: input.campusId,
+        userId: user.id,
+        payload: {
+          id: uid('cg'),
+          groupName: CLASS_NAME[input.campusId],
+          title,
+          need: 36,
+          confirmed: 0,
+          deadline: '本周五 22:00',
+          campusId: input.campusId,
+        },
+        createdAt: new Date().toISOString(),
+      });
+    }
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_notice',
+        id: uid('cn'),
+        title,
+        content: input.content.trim() || '详情见班级群。',
+        author: user.name,
+        roleLabel,
+        tag: input.tag,
+        needReply: input.needReply,
+        groupRecordId,
+        createdAt: new Date().toISOString(),
+      },
+      createdAt: new Date().toISOString(),
+    });
+    db.users
+      .filter((u) => u.role === 'student' && u.homeCampusId === input.campusId)
+      .forEach((u) => pushNotification(db, u.id, `班级通知 · ${roleLabel}`, title, 'academic', undefined, '/class-group'));
+  });
+  mirror('class-notice', { title });
+  logger.info('square', `发布班级通知 ${title}`);
+  return result;
+}
+
+export function listClassMessages(campusId: CampusId): ClassChatMessage[] {
+  const saved = readDb()
+    .records.filter((r) => r.kind === 'notification')
+    .map((r) => r.payload as unknown as ClassChatMessage & { scope?: string; campusId?: CampusId })
+    .filter((p) => p.scope === 'class_chat' && p.campusId === campusId);
+  const base = CLASS_CHAT_SEEDS.map((m, index) => ({
+    ...m,
+    createdAt: new Date(Date.now() - (index + 2) * 900_000).toISOString(),
+  }));
+  return [...base, ...saved].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+export function sendClassMessage(campusId: CampusId, content: string): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后才能在班级群发言' };
+  const text = content.trim();
+  if (!text) return { ok: false, message: '说点什么再发送吧' };
+  const user = currentUser();
+  if (user.role !== 'student' && user.role !== 'teacher') return { ok: false, message: '仅本班师生可在班级群发言' };
+  const roleLabel = user.role === 'teacher' ? '班导师' : '同学';
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_chat',
+        id: uid('cm'),
+        author: user.name,
+        roleLabel,
+        campusId,
+        content: text,
+        createdAt: new Date().toISOString(),
+      },
+      createdAt: new Date().toISOString(),
+    });
+  });
+  return { ok: true, message: '已发送' };
+}
+
+export interface ClassMember {
+  name: string;
+  roleLabel: string;
+  detail: string;
+}
+
+export function listClassMembers(user: User): { teachers: ClassMember[]; classmates: ClassMember[] } {
+  const isMe = user.role === 'teacher';
+  return {
+    teachers: [
+      { name: isMe ? `${user.name}（我）` : '张教授', roleLabel: '班导师', detail: '水力学主讲 · 闻天馆 402 · 周三 19:00 答疑' },
+      { name: '李老师', roleLabel: '辅导员', detail: '2024 级辅导员 · 行政楼 205 · 工作日全天' },
+    ],
+    classmates: [
+      { name: '陈禹', roleLabel: '班长', detail: `3 号楼 412 · ${CAMPUS_NAME_SHORT(user.homeCampusId)}` },
+      { name: '林溪', roleLabel: '学委', detail: '3 号楼 415 · 水力学课代表' },
+      { name: '周唯', roleLabel: '团支书', detail: '5 号楼 208 · 团支部事务' },
+      ...(user.role === 'student'
+        ? [{ name: user.name, roleLabel: '同学', detail: `${user.dormBuilding} · 我` }]
+        : []),
+      { name: '沈知远', roleLabel: '同学', detail: '7 号楼 301' },
+      { name: '许棠', roleLabel: '同学', detail: '7 号楼 305' },
+      { name: '顾言', roleLabel: '同学', detail: '12 号楼 508' },
+    ],
+  };
+}
+
+export function CAMPUS_NAME_SHORT(id: CampusId): string {
+  return id === 'jiangning' ? '江宁校区' : id === 'xikanglu' ? '西康路校区' : '常州校区';
+}
+
+/* ------------------------------ 班级群文件（内外严格隔离） ------------------------------ */
+
+export type ClassFileCategory = '课程课件' | '班务表格' | '作业模板' | '复习资料';
+
+export interface ClassFile {
+  id: string;
+  title: string;
+  category: ClassFileCategory;
+  ext: string;
+  size?: number;
+  uploader: string;
+  roleLabel: string;
+  createdAt: string;
+}
+
+/** 内置本班专属文件：每个校区各 3 份，仅在班级群文件内可见 */
+const CLASS_FILE_SEEDS: Omit<ClassFile, 'id' | 'createdAt'>[] = [
+  {
+    title: '水力学第6章课堂补充例题.pdf',
+    category: '课程课件',
+    ext: 'pdf',
+    uploader: '张教授',
+    roleLabel: '班导师',
+  },
+  {
+    title: '本班寒假离校去向安全登记表.xlsx',
+    category: '班务表格',
+    ext: 'xlsx',
+    uploader: '李老师',
+    roleLabel: '辅导员',
+  },
+  {
+    title: '水力学实验二原始数据记录表.docx',
+    category: '作业模板',
+    ext: 'docx',
+    uploader: '林溪',
+    roleLabel: '学委',
+  },
+];
+
+/**
+ * 本班内部文件：只读取 payload.scope='class_file'，与全校公开资料库 kind='resource' 物理隔离，
+ * 班级内上传的文件不会出现在学业页资料库，全校资料也不会混入本列表。
+ */
+export function listClassFiles(campusId: CampusId): ClassFile[] {
+  const uploaded = readDb()
+    .records.filter((r) => r.kind === 'notification')
+    .map((r) => r.payload as unknown as ClassFile & { scope?: string; campusId?: CampusId })
+    .filter((p) => p.scope === 'class_file' && p.campusId === campusId);
+  const seeds = CLASS_FILE_SEEDS.map((f, index) => ({
+    ...f,
+    id: `${campusId}-class-file-${index + 1}`,
+    createdAt: new Date(Date.now() - (index + 1) * 5 * 3600_000).toISOString(),
+  }));
+  return [...uploaded, ...seeds];
+}
+
+/** 上传本班文件：写入 class_file 记录（绝不写 kind='resource'），并同步一条群聊动态 */
+export function uploadClassFile(input: {
+  campusId: CampusId;
+  title: string;
+  category: ClassFileCategory;
+  ext: string;
+  size?: number;
+}): ActionResult & { recordId?: string } {
+  if (isGuest()) return { ok: false, message: '登录后可以上传本班文件' };
+  const user = currentUser();
+  if (user.role !== 'teacher' && user.role !== 'student') return { ok: false, message: '仅本班师生可以上传文件' };
+  const title = input.title.trim();
+  if (!title) return { ok: false, message: '请填写文件名称' };
+  const roleLabel = user.role === 'teacher' ? '班导师' : '同学';
+  const now = new Date().toISOString();
+  const recordId = uid('rec');
+  mutate((db) => {
+    db.records.unshift({
+      id: recordId,
+      kind: 'notification',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_file',
+        id: uid('cf'),
+        title,
+        category: input.category,
+        ext: input.ext,
+        size: input.size,
+        uploader: user.name,
+        roleLabel,
+        campusId: input.campusId,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: {
+        scope: 'class_chat',
+        id: uid('cm'),
+        author: user.name,
+        roleLabel,
+        campusId: input.campusId,
+        content: `上传了本班文件《${title}》`,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+  });
+  mirror('class-file-upload', { title });
+  logger.info('square', `上传本班文件 ${title}`);
+  return { ok: true, message: '已上传到本班群文件，仅本班师生可见', recordId };
+}
+
+export interface ExternalResourceBrief {
+  id: string;
+  title: string;
+  course: string;
+  type: string;
+  downloads: number;
+}
+
+/** 班级外公开资料示例：仅在无真实全校资料时用于抽屉内引导，不代表本班文件 */
+const EXTERNAL_RESOURCE_SEEDS: ExternalResourceBrief[] = [
+  { id: 'ext-1', title: '水力学 2023-2024 期末真题（含答案）', course: '水力学', type: '真题', downloads: 328 },
+  { id: 'ext-2', title: '水利工程概论 课堂笔记整理', course: '水利工程概论', type: '笔记', downloads: 214 },
+  { id: 'ext-3', title: '高等数学 A 下册 公式速查表', course: '高等数学', type: '速查', downloads: 496 },
+];
+
+/** 班级外公开资料摘要：优先展示真实全校资料库前 3 条，仅作外链引导 */
+export function listExternalResourceBriefs(): ExternalResourceBrief[] {
+  const real = listResources()
+    .slice(0, 3)
+    .map((r) => ({ id: r.id, title: r.title, course: r.course, type: r.type, downloads: r.downloads }));
+  return real.length ? real : EXTERNAL_RESOURCE_SEEDS;
+}
+
+/* ------------------------------ 班级群作业 ------------------------------ */
+
+export interface ClassHomework {
+  id: string;
+  title: string;
+  course: string;
+  deadline: string;
+}
+
+const CLASS_HOMEWORK: ClassHomework[] = [
+  { id: 'hw-hydro-big', title: '《水力学》课程大作业', course: '水力学', deadline: '本周五 23:59' },
+  { id: 'hw-hydro-lab', title: '水力学实验二 原始数据记录', course: '水力学实验', deadline: '下周二 18:00' },
+  { id: 'hw-intro-report', title: '《水利工程概论》读书报告', course: '水利工程概论', deadline: '下周日 22:00' },
+];
+
+/** 三项群作业错峰落入不同周次与星期节次，避免课表同格堆叠 */
+const HOMEWORK_SLOT_PLAN: Record<
+  string,
+  { weekday: number; startSlot: number; endSlot: number; weekOffset: number }
+> = {
+  'hw-hydro-big': { weekday: 5, startSlot: 9, endSlot: 10, weekOffset: 0 },
+  'hw-hydro-lab': { weekday: 2, startSlot: 7, endSlot: 8, weekOffset: 1 },
+  'hw-intro-report': { weekday: 7, startSlot: 9, endSlot: 10, weekOffset: 1 },
+};
+
+function scheduledHomeworkIds(): string[] {
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return readDb()
+    .records.filter((r) => r.kind === 'notification')
+    .map((r) => r.payload as { scope?: string; homeworkId?: string; userId?: string })
+    .filter((p) => p.scope === 'class_homework_done' && p.userId === userId)
+    .map((p) => p.homeworkId ?? '');
+}
+
+/** 群作业汇总：逐项标注是否已转入个人课表 */
+export function listClassHomework(): (ClassHomework & { scheduled: boolean })[] {
+  const done = new Set(scheduledHomeworkIds());
+  return CLASS_HOMEWORK.map((h) => ({ ...h, scheduled: done.has(h.id) }));
+}
+
+/** 群作业一键转入个人课表日程（幂等：已转入直接返回提示，不重复写课表） */
+export function scheduleClassHomework(item: ClassHomework): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可转入课表日程' };
+  if (scheduledHomeworkIds().includes(item.id)) return { ok: false, message: '该作业已加入课表' };
+  const plan = HOMEWORK_SLOT_PLAN[item.id] ?? { weekday: 5, startSlot: 9, endSlot: 10, weekOffset: 0 };
+  /* 落点日期决定真实周次：教学周写「第 N 周」，假期写「周次 YYYY-MM-DD」 */
+  const target = addDays(mondayOf(new Date()), plan.weekOffset * 7 + (plan.weekday - 1));
+  const targetMonday = mondayOf(target);
+  const targetWeek = weekInfoOfMonday(targetMonday);
+  const weeks =
+    targetWeek.week !== null ? `第 ${targetWeek.week} 周` : `周次 ${formatIsoDate(targetMonday)}`;
+  const user = currentUser();
+  const now = new Date().toISOString();
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'timetable',
+      campusId: user.homeCampusId,
+      userId: user.id,
+      payload: {
+        id: uid('t'),
+        name: item.title,
+        teacher: '班级群',
+        weekday: plan.weekday,
+        startSlot: plan.startSlot,
+        endSlot: plan.endSlot,
+        weeks,
+        location: '线上提交',
+        slotType: 'exam',
+      },
+      createdAt: now,
+    });
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'notification',
+      userId: user.id,
+      payload: { scope: 'class_homework_done', homeworkId: item.id, userId: user.id },
+      createdAt: now,
+    });
+    pushNotification(
+      db,
+      user.id,
+      '作业已转入课表',
+      `${item.title} · ${WEEKDAYS[plan.weekday - 1]}第 ${plan.startSlot}-${plan.endSlot} 节`,
+      'academic',
+      undefined,
+      '/timetable',
+    );
+  });
+  return {
+    ok: true,
+    message: `已加入课表（${WEEKDAYS[plan.weekday - 1]}第 ${plan.startSlot}-${plan.endSlot} 节）`,
+  };
 }
 
 /* ------------------------------ 历史模拟面试 ------------------------------ */
@@ -2324,36 +3803,462 @@ export function saveMockInterview(input: Omit<MockInterviewRecord, 'createdAt'>)
 }
 
 export function listMockInterviews(): (MockInterviewRecord & { recordId: string })[] {
-  return getRecordPayloads<MockInterviewRecord>('mock_interview').sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt),
-  );
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return readDb()
+    .records.filter((r) => r.kind === 'mock_interview' && r.userId === userId)
+    .map((r) => ({ ...(r.payload as object), recordId: r.id }) as MockInterviewRecord & { recordId: string })
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export function listAolan(): AolanReq[] {
-  return getRecordPayloads<AolanReq>('aolan_req');
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return readDb()
+    .records.filter((r) => r.kind === 'aolan_req' && r.userId === userId)
+    .map((r) => r.payload as unknown as AolanReq);
 }
 
-export function createAolanReq(type: string): ActionResult {
+/** 空教室借用：复用奥蓝申请记录，进度在奥蓝门户「我的申请」实时可见 */
+export function requestEmptyRoom(input: {
+  campusId: CampusId;
+  room: string;
+  time: string;
+  date?: string;
+  people?: number;
+  reason?: string;
+  contact?: string;
+  attachments?: AttachmentItem[];
+}): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可申请借用空教室' };
+  if (input.date && input.date < localToday()) return { ok: false, message: '借用日期不能早于今天' };
   const user = currentUser();
-  if (isGuest()) return { ok: false, message: '登录后可在线办理' };
-  mutate((db) => {
+  const title = `${input.room} 借用申请`;
+  const duplicated = readDb().records.some((r) => {
+    if (r.kind !== 'aolan_req' || r.campusId !== input.campusId) return false;
+    const p = r.payload as { title?: string; date?: string; time?: string; status?: string };
+    return (
+      p.title === title &&
+      p.date === input.date &&
+      p.time === input.time &&
+      (p.status === '已受理' || p.status === '待审批')
+    );
+  });
+  if (duplicated) return { ok: false, message: '同校区、同教室、同日期同时段已在申请中，可到奥蓝门户查看进度' };
+  const detail = [
+    input.date ? `日期 ${input.date}` : '',
+    input.time,
+    input.people ? `${input.people} 人` : '',
+    input.reason ?? '',
+    input.contact ? `联系方式 ${input.contact}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const saved = runMutation((db) => {
     db.records.unshift({
       id: uid('rec'),
       kind: 'aolan_req',
-      campusId: user.homeCampusId,
+      campusId: input.campusId,
       userId: user.id,
       payload: {
         id: uid('al'),
-        type,
-        title: `${type}（在线办理）`,
+        type: '空教室借用',
+        title,
         status: '已受理',
         time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-        note: '已同步至奥蓝门户，可在「我的申请」查看进度',
+        note: `${detail} · 已推送至：教务处教室管理科 / 物业教室管理员`,
+        date: input.date,
+        slot: input.time,
+        attachments: input.attachments ?? [],
+        targetUserId: 'user_staff_1',
+        targetName: '物业教室管理员',
       },
       createdAt: new Date().toISOString(),
     });
+    pushNotification(db, user.id, '空教室借用已受理', `${input.room} · ${input.time}，教室管理员会尽快确认`, 'academic', undefined, '/aolan');
+    pushNotification(db, 'user_staff_1', '待审批 · 空教室借用', `${user.name} 申请 ${input.room} · ${detail}`, 'academic', undefined, '/aolan');
   });
-  return { ok: true, message: `${type}申请已提交，请留意奥蓝门户通知` };
+  if (!saved) return quotaFail();
+  mirror('aolan-room', { room: input.room });
+  logger.info('academic', `空教室借用申请 ${input.room}`);
+  return { ok: true, message: '借用申请已提交，已推送至教务处与物业教室管理员' };
+}
+
+/** 奥蓝通用表单：请假 / 盖章报销 / 奖助学金等，note 内注明定向推送对象 */
+export function submitAolanForm(input: {
+  type: string;
+  title: string;
+  note: string;
+  campusId?: CampusId;
+  attachments?: AttachmentItem[];
+  targetUserId?: string;
+  targetName?: string;
+}): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可在线办理' };
+  const user = currentUser();
+  const target =
+    input.targetUserId && input.targetName
+      ? { id: input.targetUserId, name: input.targetName }
+      : input.type === '请假审批'
+        ? { id: 'user_teacher_1', name: '班主任 张教授' }
+        : input.type === '奖助学金'
+          ? { id: 'user_teacher_1', name: '学院学工办评审' }
+          : input.type === '盖章与报销' && /财务/.test(input.note)
+            ? { id: 'user_staff_1', name: '财务报销审核员' }
+            : input.type === '盖章与报销'
+              ? { id: 'user_teacher_1', name: '学院教务秘书' }
+              : { id: 'user_staff_1', name: '后勤服务端' };
+  let result: ActionResult = { ok: true, message: `${input.type}已提交，可在「我的申请」查看进度` };
+  const saved = runMutation((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'aolan_req',
+      campusId: input.campusId ?? user.homeCampusId,
+      userId: user.id,
+      payload: {
+        id: uid('al'),
+        type: input.type,
+        title: input.title,
+        status: '已受理',
+        time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+        note: input.note,
+        attachments: input.attachments ?? [],
+        targetUserId: target.id,
+        targetName: target.name,
+      },
+      createdAt: new Date().toISOString(),
+    });
+    pushNotification(db, user.id, `${input.type}已受理`, input.note, 'academic', undefined, '/aolan');
+    pushNotification(db, target.id, `待审批 · ${input.type}`, `${user.name}：${input.title}`, 'academic', undefined, '/aolan');
+  });
+  if (!saved) return quotaFail();
+  mirror('aolan-form', { type: input.type });
+  logger.info('academic', `奥蓝表单提交 ${input.type}`);
+  return result;
+}
+
+export interface AolanApprovalItem {
+  recordId: string;
+  applicantId: string;
+  applicantName: string;
+  type: string;
+  title: string;
+  note: string;
+  attachments: AttachmentItem[];
+  campusId?: CampusId;
+  createdAt: string;
+}
+
+/** 教师 / 后勤待办：仅返回推送给当前身份（或本角色）的已受理申请 */
+export function listPendingAolanRequests(role: RoleId, campusId?: CampusId): AolanApprovalItem[] {
+  if (isGuest()) return [];
+  const targetId = role === 'teacher' ? 'user_teacher_1' : role === 'staff' ? 'user_staff_1' : '';
+  if (!targetId) return [];
+  const db = readDb();
+  const items: AolanApprovalItem[] = [];
+  db.records.forEach((r) => {
+    if (r.kind !== 'aolan_req') return;
+    if (campusId && r.campusId !== campusId) return;
+    const payload = r.payload as unknown as AolanReq & { targetUserId?: string; status?: string };
+    if (payload.status !== '已受理') return;
+    /* 空教室借用统一保留在工作台专属审批卡，避免重复审批入口 */
+    if (payload.type === '空教室借用') return;
+    if (payload.targetUserId && payload.targetUserId !== targetId) return;
+    if (!payload.targetUserId && role !== 'staff') return;
+    items.push({
+      recordId: r.id,
+      applicantId: r.userId ?? '',
+      applicantName: db.users.find((u) => u.id === r.userId)?.name ?? '同学',
+      type: payload.type ?? '奥蓝事务',
+      title: payload.title ?? '申请',
+      note: payload.note ?? '',
+      attachments: payload.attachments ?? [],
+      campusId: r.campusId,
+      createdAt: r.createdAt,
+    });
+  });
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** 教师 / 后勤审批奥蓝申请：更新学生端状态并回推结果通知 */
+export function reviewAolanRequest(recordId: string, approved: boolean, replyNote?: string): ActionResult {
+  const role = currentRole();
+  if (role !== 'teacher' && role !== 'staff') return { ok: false, message: '仅教师或后勤可审批奥蓝事务' };
+  const targetId = role === 'teacher' ? 'user_teacher_1' : 'user_staff_1';
+  let result: ActionResult = { ok: false, message: '申请不存在或已处理' };
+  const saved = runMutation((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'aolan_req');
+    if (!rec) return;
+    const payload = rec.payload as unknown as AolanReq & { targetUserId?: string; status?: string };
+    if (payload.status !== '已受理') return;
+    if (payload.targetUserId && payload.targetUserId !== targetId) return;
+    payload.status = approved ? '已完成' : '已驳回';
+    payload.note = `${payload.note} · ${approved ? '审批已通过' : `审批驳回${replyNote ? `：${replyNote}` : ''}`}`;
+    rec.payload = payload as unknown as Record<string, unknown>;
+    if (rec.userId) {
+      pushNotification(
+        db,
+        rec.userId,
+        approved ? `${payload.type}已通过` : `${payload.type}已驳回`,
+        `${payload.title} · ${approved ? '请按申请内容执行' : replyNote || '请补充材料后重新提交'}`,
+        'academic',
+        recordId,
+      );
+    }
+    result = { ok: true, message: approved ? '已批准并通知申请人' : '已驳回并通知申请人' };
+  });
+  if (!saved) return quotaFail();
+  return result;
+}
+
+/* ------------------------------ 空教室借用审批 ------------------------------ */
+
+export interface RoomRequestItem {
+  recordId: string;
+  campusId?: CampusId;
+  room: string;
+  note: string;
+  applicant: string;
+  status: string;
+  createdAt: string;
+}
+
+/** 待审批的空教室借用申请（复用 CampusRecord，不新增表） */
+export function listPendingRoomRequests(campusId?: CampusId): RoomRequestItem[] {
+  if (isGuest()) return [];
+  const db = readDb();
+  const items: RoomRequestItem[] = [];
+  db.records.forEach((r) => {
+    if (r.kind !== 'aolan_req') return;
+    if (campusId && r.campusId !== campusId) return;
+    const payload = r.payload as { type?: string; title?: string; status?: string; note?: string };
+    if (payload.type !== '空教室借用') return;
+    const status = payload.status ?? '已受理';
+    if (status !== '已受理' && status !== '待审批') return;
+    items.push({
+      recordId: r.id,
+      campusId: r.campusId,
+      room: (payload.title ?? '空教室').replace(' 借用申请', ''),
+      note: payload.note ?? '',
+      applicant: db.users.find((u) => u.id === r.userId)?.name ?? '同学',
+      status,
+      createdAt: r.createdAt,
+    });
+  });
+  return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** 一键批准 / 驳回：更新奥蓝申请状态并回推申请人通知 */
+export function reviewRoomRequest(recordId: string, approved: boolean): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可审批空教室借用' };
+  let result: ActionResult = { ok: false, message: '申请不存在或已处理' };
+  mutate((db) => {
+    const rec = db.records.find((r) => r.id === recordId && r.kind === 'aolan_req');
+    if (!rec) return;
+    const payload = rec.payload as { type?: string; title?: string; status?: string; note?: string };
+    if (payload.type !== '空教室借用') return;
+    if (payload.status === '已完成' || payload.status === '已驳回') {
+      result = { ok: false, message: '该申请已处理过了' };
+      return;
+    }
+    payload.status = approved ? '已完成' : '已驳回';
+    payload.note = approved ? '教室管理员已批准，请按时使用并保持整洁' : '教室管理员已驳回，请调整时间后重新申请';
+    rec.payload = payload as unknown as Record<string, unknown>;
+    if (rec.userId) {
+      pushNotification(
+        db,
+        rec.userId,
+        approved ? '空教室借用已批准' : '空教室借用已驳回',
+        `${payload.title ?? '借用申请'} · ${payload.note}`,
+        'academic',
+        recordId,
+      );
+    }
+    result = {
+      ok: true,
+      message: approved ? '已批准借用，已通知申请人' : '已驳回申请，已通知申请人',
+    };
+  });
+  if (result.ok) {
+    mirror('aolan-review', { recordId, approved });
+    logger.info('academic', `空教室借用审批 ${recordId} ${approved ? '批准' : '驳回'}`);
+  }
+  return result;
+}
+
+/* ------------------------------ 校级 / 院级公告 ------------------------------ */
+
+export interface CampusNotice {
+  id: string;
+  title: string;
+  dept: string;
+  campusId: CampusId;
+  createdAt: string;
+}
+
+/** 两条常驻校级公告，作为无发布记录时的静态兜底 */
+const BASE_CAMPUS_NOTICES: Omit<CampusNotice, 'campusId'>[] = [
+  {
+    id: 'notice-jwc',
+    title: '教务处：期末考试周安排与缓考申请通道已开放',
+    dept: '河海大学教务处',
+    createdAt: '2026-12-12T08:30:00.000Z',
+  },
+  {
+    id: 'notice-hqc',
+    title: '后勤保障处：冬季宿舍用电安全检查与违规电器自查通知',
+    dept: '后勤保障处',
+    createdAt: '2026-12-13T10:00:00.000Z',
+  },
+];
+
+export function listCampusNotices(campusId: CampusId): CampusNotice[] {
+  const published = readDb()
+    .records.filter((r) => r.kind === 'dorm_notice' && r.campusId === campusId)
+    .map((r) => {
+      const p = r.payload as { noticeType?: string; title?: string; dept?: string; createdAt?: string };
+      if (p.noticeType !== 'campus' || !p.title) return null;
+      return {
+        id: `notice-campus-${r.id}`,
+        title: p.title,
+        dept: p.dept || '教务处',
+        campusId,
+        /* 保留记录真实发布时间，展示时不再每次渲染生成新时间 */
+        createdAt: p.createdAt || r.createdAt,
+      };
+    })
+    .filter((n): n is CampusNotice => Boolean(n));
+  return [...published, ...BASE_CAMPUS_NOTICES.map((n) => ({ ...n, campusId }))];
+}
+
+/** 仅教师可发布院级教学通知，发布后向本校区学生推送学业红点 */
+export function publishCampusNotice(input: { campusId: CampusId; title: string; dept: string }): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可发布院级通知' };
+  const user = currentUser();
+  if (user.role !== 'teacher') return { ok: false, message: '仅教师可发布院级教学通知' };
+  const title = input.title.trim();
+  if (!title) return { ok: false, message: '请填写通知标题' };
+  const dept = input.dept.trim() || '教务处';
+  mutate((db) => {
+    db.records.unshift({
+      id: uid('rec'),
+      kind: 'dorm_notice',
+      campusId: input.campusId,
+      userId: user.id,
+      payload: { noticeType: 'campus', title, dept, createdAt: new Date().toISOString() },
+      createdAt: new Date().toISOString(),
+    });
+    db.users
+      .filter((u) => u.role === 'student' && u.homeCampusId === input.campusId)
+      .forEach((u) => pushNotification(db, u.id, `院级通知 · ${dept}`, title, 'academic'));
+  });
+  mirror('campus-notice', { title });
+  logger.info('academic', `发布院级通知 ${title}`);
+  return { ok: true, message: '院级通知已发布，本校区同学已收到提醒' };
+}
+
+/* ------------------------------ 第二课堂素拓与体测 ------------------------------ */
+
+export interface ExtracurricularStat {
+  credits: number;
+  target: number;
+  base: number;
+  clubCount: number;
+  guideCount: number;
+  fitness: { term: string; score: number; level: string; passed: boolean };
+}
+
+/** 素拓学分 = 基础认定 + 社团活动打卡 + 通关攻略，实时累加，毕业要求 4.0 分 */
+export function getExtracurricular(): ExtracurricularStat {
+  const db = readDb();
+  const user = currentUser();
+  const base = 2;
+  const clubCount = isGuest()
+    ? 0
+    : db.clubs.filter((c) => (c.activity.checkedIn ?? []).includes(user.id)).length;
+  const guideCount = isGuest()
+    ? 0
+    : db.courses.reduce((n, c) => n + c.guides.filter((g) => g.authorId === user.id).length, 0);
+  const credits = Math.min(4, Number((base + clubCount * 0.4 + guideCount * 0.2).toFixed(1)));
+  return {
+    credits,
+    target: 4,
+    base,
+    clubCount,
+    guideCount,
+    fitness: { term: '2025-2026 学年', score: 84, level: '良好', passed: true },
+  };
+}
+
+/* ------------------------------ 帖子置顶卡 ------------------------------ */
+
+interface TopCardPayload {
+  status?: string;
+  title?: string;
+  postId?: string;
+  pinnedUntil?: string;
+}
+
+/** 可用置顶卡张数（福利券包中待核销） */
+export function countTopCards(userId = currentUser().id): number {
+  return readDb().records.filter(
+    (r) =>
+      r.kind === 'welfare_redeem' &&
+      r.userId === userId &&
+      (r.payload as TopCardPayload).status === '待核销' &&
+      String((r.payload as TopCardPayload).title ?? '').includes('置顶'),
+  ).length;
+}
+
+/** 当前仍在 24 小时置顶有效期内的帖子 */
+export function pinnedPostIds(now = Date.now()): string[] {
+  return readDb()
+    .records.filter((r) => r.kind === 'welfare_redeem')
+    .map((r) => r.payload as TopCardPayload)
+    .filter((p) => p.postId && p.pinnedUntil && new Date(p.pinnedUntil).getTime() > now)
+    .map((p) => p.postId as string);
+}
+
+/** 在帖子详情一键核销置顶卡：券转为已核销并写入 24 小时曝光截止时间 */
+export function useTopCardForPost(postId: string): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可核销置顶卡' };
+  const user = currentUser();
+  let result: ActionResult = { ok: false, message: '暂无可用的置顶卡，可到福利商城兑换' };
+  mutate((db) => {
+    const rec = db.records.find(
+      (r) =>
+        r.kind === 'welfare_redeem' &&
+        r.userId === user.id &&
+        (r.payload as TopCardPayload).status === '待核销' &&
+        String((r.payload as TopCardPayload).title ?? '').includes('置顶'),
+    );
+    if (!rec) return;
+    const payload = rec.payload as TopCardPayload;
+    payload.status = '已核销';
+    payload.postId = postId;
+    payload.pinnedUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    rec.payload = payload as unknown as Record<string, unknown>;
+    pushNotification(db, user.id, '置顶卡已核销', '该内容将在频道顶部曝光 24 小时', 'welfare');
+    result = { ok: true, message: '置顶卡已核销，本条内容 24 小时内优先展示' };
+  });
+  if (result.ok) mirror('top-card', { postId });
+  return result;
+}
+
+/* ------------------------------ 宿舍自助微提醒 ------------------------------ */
+
+/** 洗衣机空机 / 洗完未取的匿名温和提醒（仅站内提示，不暴露任何同学信息） */
+export function sendDormReminder(mode: 'empty' | 'left'): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可设置提醒' };
+  const user = currentUser();
+  const meta =
+    mode === 'empty'
+      ? { title: '空机提醒已开启', body: '洗衣房出现空闲机器时，会第一时间在这里提醒你', message: '已开启空机提醒，有空机就会通知你' }
+      : { title: '已发出温和提醒', body: '已匿名提醒洗衣房的同学尽快取走衣物，不会显示你的任何信息', message: '已匿名发出温和提醒' };
+  mutate((db) => {
+    pushNotification(db, user.id, meta.title, meta.body, 'dorm');
+  });
+  return { ok: true, message: meta.message };
 }
 
 /* ------------------------------ 福利商城 ------------------------------ */
@@ -2363,9 +4268,11 @@ export function listWelfare(): WelfareItem[] {
 }
 
 export function getWeeklyPoints(): number {
+  if (isGuest()) return 0;
+  const userId = currentUser().id;
   const since = startOfToday() - 6 * 24 * 60 * 60 * 1000;
   return readDb()
-    .pointLogs.filter((p) => new Date(p.createdAt).getTime() >= since && p.amount > 0)
+    .pointLogs.filter((p) => p.userId === userId && new Date(p.createdAt).getTime() >= since && p.amount > 0)
     .reduce((s, p) => s + p.amount, 0);
 }
 
@@ -2376,10 +4283,15 @@ export function redeemWelfare(itemId: string): ActionResult {
   const item = db.welfare.find((w) => w.id === itemId);
   if (!item) return { ok: false, message: '福利不存在' };
   if (item.stock <= 0) return { ok: false, message: '该福利已兑完，看看其他专区吧' };
+  if (item.effect === 'skin' && typeof item.skinId === 'number') {
+    if (readAssets(db, user.id).skins.includes(item.skinId)) {
+      return { ok: false, message: '你已拥有该海宝皮肤，无需重复兑换' };
+    }
+  }
   if (getPoints(user.id) < item.points) {
     return { ok: false, message: `浪花积分不足，还差 ${item.points - getPoints(user.id)} 分` };
   }
-  mutate((d) => {
+  const saved = runMutation((d) => {
     const target = d.welfare.find((w) => w.id === itemId);
     if (!target) return;
     target.stock -= 1;
@@ -2400,17 +4312,21 @@ export function redeemWelfare(itemId: string): ActionResult {
       createdAt: new Date().toISOString(),
     });
     if (item.effect === 'skin' && typeof item.skinId === 'number') {
-      if (!d.skus.includes(item.skinId)) d.skus.push(item.skinId);
+      const assets = assetsOf(d, user.id);
+      if (!assets.skins.includes(item.skinId)) assets.skins.push(item.skinId);
     }
     pushNotification(d, user.id, '兑换成功', `「${item.title}」已发放，核销码见福利券包。`, 'welfare', itemId);
   });
+  if (!saved) return quotaFail();
   mirror('welfare-redeem', { itemId });
   logger.info('welfare', `兑换福利 ${item.title}`);
   return { ok: true, message: `兑换成功，已扣除 ${item.points} 浪花积分` };
 }
 
 export function listRedemptions() {
-  return readDb().records.filter((r) => r.kind === 'welfare_redeem');
+  if (isGuest()) return [];
+  const userId = currentUser().id;
+  return readDb().records.filter((r) => r.kind === 'welfare_redeem' && r.userId === userId);
 }
 
 /** 免费打印券：可用张数（兑换后未核销） */
@@ -2444,7 +4360,8 @@ export function usePrintCoupon(userId = currentUser().id): boolean {
 }
 
 export function listSkins(): number[] {
-  return readDb().skus;
+  if (isGuest()) return [0];
+  return readAssets(readDb(), currentUser().id).skins;
 }
 
 export function getDorm(): DormInfo {
@@ -2452,12 +4369,14 @@ export function getDorm(): DormInfo {
 }
 
 export function payDormBill(billId: string): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可缴纳宿舍电费' };
+  if (currentUser().role !== 'student') return { ok: false, message: '宿舍电费仅学生本人可查看与缴纳' };
   const db = readDb();
   const bill = db.dorm.bills.find((b) => b.id === billId);
   if (!bill) return { ok: false, message: '账单不存在' };
   if (bill.paid) return { ok: false, message: '该账单已缴费' };
   if (db.dorm.balance < bill.total) return { ok: false, message: `余额不足，还差 ¥${(bill.total - db.dorm.balance).toFixed(1)}` };
-  mutate((d) => {
+  const saved = runMutation((d) => {
     const target = d.dorm.bills.find((b) => b.id === billId);
     if (!target) return;
     target.paid = true;
@@ -2467,74 +4386,93 @@ export function payDormBill(billId: string): ActionResult {
       kind: 'shop_order',
       campusId: d.dorm.campusId,
       userId: currentUser().id,
-      payload: { title: `宿舍水电缴费 ${target.month}`, price: target.total, status: '已缴费' },
+      payload: { title: `宿舍电费缴费 ${target.month}`, price: target.total, status: '已缴费' },
       createdAt: new Date().toISOString(),
     });
-    pushNotification(d, currentUser().id, '水电缴费成功', `${target.month} 账单 ¥${target.total} 已缴清。`, 'system');
+    pushNotification(d, currentUser().id, '宿舍电费缴费成功', `${target.month} 电费账单 ¥${target.total} 已缴清。`, 'system');
   });
-  return { ok: true, message: '缴费成功' };
+  if (!saved) return quotaFail();
+  return { ok: true, message: '宿舍电费缴费成功' };
 }
 
 export function rechargeDorm(amount: number): ActionResult {
-  mutate((d) => {
-    d.dorm.balance = Math.round((d.dorm.balance + amount) * 10) / 10;
+  if (isGuest()) return { ok: false, message: '登录后可充值宿舍电费' };
+  if (currentUser().role !== 'student') return { ok: false, message: '宿舍电费仅学生本人可查看与充值' };
+  const value = Math.round(Number(amount) * 100) / 100;
+  if (!Number.isFinite(value) || value < 1) return { ok: false, message: '单次充值金额不少于 1 元' };
+  if (value > 2000) return { ok: false, message: '单次充值金额不超过 2000 元' };
+  const saved = runMutation((d) => {
+    d.dorm.balance = Math.round((d.dorm.balance + value) * 100) / 100;
     d.records.unshift({
       id: uid('rec'),
       kind: 'shop_order',
       campusId: d.dorm.campusId,
       userId: currentUser().id,
-      payload: { title: '宿舍水电充值', price: amount, status: '已到账' },
+      payload: { title: '宿舍电费充值', price: value, status: '已到账' },
       createdAt: new Date().toISOString(),
     });
   });
-  return { ok: true, message: `充值成功，当前余额与用量已更新` };
+  if (!saved) return quotaFail();
+  return { ok: true, message: `充值成功，当前电费余额 ¥${(readDb().dorm.balance).toFixed(2)}` };
 }
 
 /* ------------------------------ 地图印章与海宝 ------------------------------ */
 
 export function listStamps() {
   const db = readDb();
-  return STAMPS.map((s) => ({ ...s, lit: db.stamps.includes(s.id) }));
+  const lit = isGuest() ? [] : readAssets(db, currentUser().id).stamps;
+  return STAMPS.map((s) => ({ ...s, lit: lit.includes(s.id) }));
 }
 
 export function lightStamp(stampId: string): { ok: boolean; message: string; achievement?: Achievement } {
   const user = currentUser();
   if (isGuest()) return { ok: false, message: '登录后可点亮文化印章' };
   const db = readDb();
-  if (db.stamps.includes(stampId)) return { ok: false, message: '这枚印章已经点亮啦' };
+  const assets = readAssets(db, user.id);
+  if (assets.stamps.includes(stampId)) return { ok: false, message: '这枚印章已经点亮啦' };
   const stamp = STAMPS.find((s) => s.id === stampId);
   if (!stamp) return { ok: false, message: '印章不存在' };
   let achievement: Achievement | undefined;
-  mutate((d) => {
-    d.stamps.push(stampId);
+  const saved = runMutation((d) => {
+    const mine = assetsOf(d, user.id);
+    mine.stamps.push(stampId);
     award(d, {
       userId: user.id,
-      amount: 10,
-      reason: `点亮文化印章 · ${stamp.name}`,
+      amount: stamp.points,
+      reason: `点亮地标印章 · ${stamp.name}`,
       kind: 'stamp',
       campusId: stamp.campusId,
       refId: stampId,
     });
     pushNotification(d, user.id, `点亮「${stamp.name}」`, stamp.desc, 'system', stampId);
-    if (d.stamps.length >= STAMPS.length) {
-      const ach = unlock(d, 'stamp_master');
+    if (mine.stamps.length >= STAMPS.length) {
+      const ach = unlock(d, user.id, 'stamp_master');
       if (ach) achievement = ach;
     }
   });
+  if (!saved) return { ok: false, message: QUOTA_ERROR_MESSAGE };
   mirror('stamp-light', { stampId });
   return {
     ok: true,
-    message: `印章点亮成功，浪花 +10 ·「${stamp.motto}」`,
+    message: `印章点亮成功，浪花 +${stamp.points} ·「${stamp.motto}」`,
     achievement,
   };
 }
 
-export function setHaiBaoSkin(skin: number) {
-  mutate((db) => {
+export function setHaiBaoSkin(skin: number): ActionResult {
+  if (isGuest()) return { ok: false, message: '登录后可保存海宝换装，请先完成认证' };
+  const user = currentUser();
+  /* 皮肤归属强校验：未解锁皮肤一律拒绝，绝不自动免费解锁 */
+  if (skin !== 0 && !readAssets(readDb(), user.id).skins.includes(skin)) {
+    return { ok: false, message: '该皮肤尚未解锁，请先到福利商城兑换' };
+  }
+  const saved = runMutation((db) => {
     db.users.forEach((u) => {
       if (u.id === db.session.userId) u.avatarSkin = skin;
     });
   });
+  if (!saved) return quotaFail();
+  return { ok: true, message: '海宝皮肤已保存' };
 }
 
 /* ------------------------------ 搜索与榜单 ------------------------------ */
@@ -2575,7 +4513,7 @@ export function searchAll(query: string, campusId: CampusId): SearchHit[] {
       {
         id: 'map-entry',
         title: '互动地图找自习点',
-        subtitle: '真实经纬度 · 三校区地标',
+        subtitle: '三校区 9 大标志性地标',
         group: '互动地图',
         route: '/campus-map',
         campusId,
@@ -2664,13 +4602,13 @@ export function searchAll(query: string, campusId: CampusId): SearchHit[] {
     }
   });
   db.marketItems.forEach((m) => {
-    if (match(m.title)) {
+    if (m.status === 'on' && match(m.title)) {
       hits.push({
         id: m.id,
         title: m.title,
         subtitle: `${CAMPUS_GEO[m.campusId].name} · ¥${m.price}`,
         group: m.kind === 'shop' ? '校内商店' : '二手集市',
-        route: '/market',
+        route: m.kind === 'shop' ? `/market?tab=shop&store=${m.storeId ?? ''}` : '/market?tab=secondhand',
         campusId: m.campusId,
         icon: 'shopping',
       });
@@ -2681,7 +4619,7 @@ export function searchAll(query: string, campusId: CampusId): SearchHit[] {
       hits.push({
         id: p.id,
         title: p.title,
-        subtitle: `${CAMPUS_GEO[p.campusId].name} · ${p.authorName}`,
+        subtitle: `${CAMPUS_GEO[p.campusId].name} · ${displayNameOf(p)}`,
         group: '广场',
         route: '/square',
         campusId: p.campusId,
@@ -2696,7 +4634,7 @@ export function searchAll(query: string, campusId: CampusId): SearchHit[] {
         title: w.title,
         subtitle: `${w.brand} · ${w.points} 浪花`,
         group: '福利商城',
-        route: '/welfare',
+        route: `/welfare?zone=${w.zone}`,
         icon: 'gift',
       });
     }

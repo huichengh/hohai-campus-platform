@@ -1,17 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowRight,
   BadgeCheck,
   Bike,
-  Bookmark,
   BusFront,
   CalendarClock,
-  ChevronRight,
+  ChevronDown,
   Flame,
   Heart,
   Library,
   MapPin,
+  Megaphone,
   Sparkles,
   ThumbsUp,
   UtensilsCrossed,
@@ -25,9 +24,12 @@ import { Segmented, Tag } from '../components/ui';
 import { useApp } from '../store/AppProvider';
 import { HOME_GRID, CROWDING_META, DISH_STATUS_META } from '../shared/constants';
 import { CAMPUS_NAME, formatRelative, cn } from '../shared/utils';
-import { getBikeCounts, getBusRoutes, getLibrarySeats } from '../shared/liveData';
+import { getBikeCounts, getBusRoutes } from '../shared/liveData';
+import { daysToExam } from '../shared/calendar';
 import {
-  getPoints,
+  displayNameOf,
+  getCalibratedLibrarySeats,
+  listCampusNotices,
   listCanteens,
   listCareer,
   listDishes,
@@ -35,50 +37,68 @@ import {
   listMarketItems,
   listPosts,
   listProposals,
+  pinnedPostIds,
   recommendDish,
+  toggleLike,
 } from '../services/dataService';
 import type { DailyDish, ProposalAndRepair } from '../shared/types';
-import { APP_VERSION } from '../shared/version';
+import { APP_VERSION, pickRandomHohaiQuote } from '../shared/version';
 
 type FeedTab = 'all' | 'dishes' | 'treehole' | 'proposal';
 
-function daysToExam(): number {
-  const now = new Date();
-  let exam = new Date(now.getFullYear(), 11, 19);
-  if (exam.getTime() < now.getTime()) exam = new Date(now.getFullYear() + 1, 11, 19);
-  return Math.max(0, Math.ceil((exam.getTime() - now.getTime()) / 86400000));
-}
-
 export function Home() {
   const navigate = useNavigate();
-  const { campusId, rev, toast } = useApp();
+  const { campusId, rev, bump, user, toast } = useApp();
   const [feedTab, setFeedTab] = useState<FeedTab>('all');
+  const [noticeOpen, setNoticeOpen] = useState(false);
   const [blind, setBlind] = useState<DailyDish | null>(null);
-  const [liked, setLiked] = useState<Record<string, boolean>>({});
+  const [quote, setQuote] = useState(() => pickRandomHohaiQuote());
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  /* 首页实时位每 60 秒轻量刷新 */
+  useEffect(() => {
+    const timer = window.setInterval(() => setRefreshTick((t) => t + 1), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const canteens = useMemo(() => listCanteens(campusId), [campusId, rev]);
   const dishes = useMemo(() => listDishes(campusId), [campusId, rev]);
-  const posts = useMemo(() => listPosts({ scope: 'all' }), [rev]);
+  const posts = useMemo(() => {
+    const pinned = new Set(pinnedPostIds());
+    return [...listPosts({ scope: 'all' })].sort((a, b) => {
+      const pinDiff = Number(pinned.has(b.id)) - Number(pinned.has(a.id));
+      if (pinDiff !== 0) return pinDiff;
+      const campusDiff = Number(b.campusId === campusId) - Number(a.campusId === campusId);
+      if (campusDiff !== 0) return campusDiff;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+  }, [rev, campusId]);
   const proposals = useMemo(() => listProposals(campusId), [campusId, rev]);
   const careers = useMemo(() => listCareer(), [rev]);
-  const errands = useMemo(() => listErrands(campusId), [campusId, rev]);
+  const errands = useMemo(() => listErrands(campusId), [campusId, rev, refreshTick]);
   const secondhand = useMemo(() => listMarketItems(campusId, 'secondhand'), [campusId, rev]);
-  const seats = useMemo(() => getLibrarySeats(campusId), [campusId]);
-  const bikes = useMemo(() => getBikeCounts(campusId), [campusId]);
-  const buses = useMemo(() => getBusRoutes(campusId), [campusId]);
+  const seats = useMemo(() => getCalibratedLibrarySeats(campusId), [campusId, rev, refreshTick]);
+  const bikes = useMemo(() => getBikeCounts(campusId), [campusId, refreshTick]);
+  const buses = useMemo(() => getBusRoutes(campusId), [campusId, refreshTick]);
+  const notices = useMemo(() => listCampusNotices(campusId), [campusId, rev]);
 
   const seatTotal = seats.reduce((s, x) => s + x.available, 0);
   const openErrands = errands.filter((e) => e.status === 'open');
   const nextBus = buses[0];
   const todayTalk = careers.find((c) => c.type === 'talk');
-  const points = getPoints();
   const selectedDish = blind ?? dishes[0];
 
   const feedPosts = feedTab === 'treehole' ? posts.filter((p) => p.kind === 'treehole') : posts;
 
-  const toggleLike = (id: string) => {
-    setLiked((prev) => ({ ...prev, [id]: !prev[id] }));
-    toast('已记录你的共鸣', 'success');
+  const togglePostLike = (id: string) => {
+    const res = toggleLike(id);
+    if (!res.ok) {
+      toast(res.message, 'error');
+      navigate('/profile');
+      return;
+    }
+    toast(res.message, 'success');
+    bump();
   };
 
   return (
@@ -190,13 +210,13 @@ export function Home() {
             </div>
             <div className="mt-2 flex items-baseline gap-1">
               <span className="tnum text-[22px] font-black leading-none text-[#335E8C]">{daysToExam()}</span>
-              <span className="text-[8.5px] text-ink-400">天后考研初试</span>
+              <span className="text-[8.5px] text-ink-400">{daysToExam() === 0 ? '今日开考' : '天后考研初试'}</span>
             </div>
             <div className="mt-2 rounded-lg bg-white/80 px-2 py-1.5">
               <div className="truncate text-[9.5px] font-semibold text-ink-700">{todayTalk?.company ?? '三峡集团宣讲会'}</div>
               <div className="mt-0.5 truncate text-[8px] text-ink-400">{todayTalk?.time ?? '周三 15:00'} · 一键加入课表</div>
             </div>
-            <div className="mt-1.5 text-[8px] text-ink-300">本日宣讲会 {careers.filter((c) => c.type === 'talk').length} 场</div>
+            <div className="mt-1.5 text-[8px] text-ink-300">近期宣讲会 {careers.filter((c) => c.type === 'talk').length} 场</div>
           </button>
 
           <button
@@ -216,6 +236,36 @@ export function Home() {
             </div>
             <div className="mt-1.5 text-[8px] text-ink-300">{openErrands.length} 个急单待接 · 30 分钟达</div>
           </button>
+        </div>
+
+        {/* 校级 / 院级官方公告栏 */}
+        <div className="mt-3">
+          <button
+            onClick={() => setNoticeOpen((v) => !v)}
+            className="flex w-full items-center gap-2 rounded-2xl bg-white px-3 py-2.5 shadow-soft active:scale-[0.99]"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FFF7E6] text-[#B45309]">
+              <Megaphone size={14} />
+            </span>
+            <span className="min-w-0 flex-1 text-left">
+              <span className="block text-[9px] font-semibold text-ink-400">校级 / 院级官方公告</span>
+              <span className="mt-0.5 block truncate text-[11px] font-semibold text-ink-800">{notices[0]?.title}</span>
+            </span>
+            <ChevronDown size={14} className={cn('shrink-0 text-ink-300 transition', noticeOpen && 'rotate-180')} />
+          </button>
+          {noticeOpen && (
+            <div className="mt-1.5 space-y-1.5">
+              {notices.map((n) => (
+                <div key={n.id} className="rounded-xl bg-white px-3 py-2 shadow-sm">
+                  <div className="flex items-center gap-1.5">
+                    <Tag color="#92600A" bg="#FFF7E6">{n.dept}</Tag>
+                    <span className="ml-auto text-[8px] text-ink-300">{CAMPUS_NAME[n.campusId]}</span>
+                  </div>
+                  <p className="mt-1 text-[10px] leading-relaxed text-ink-600">{n.title}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* 第 4 层：小红书双列精选 */}
@@ -274,48 +324,55 @@ export function Home() {
             </div>
           ) : (
             <div className="columns-2 gap-2 [column-fill:_balance]">
-              {feedPosts.slice(0, 8).map((post) => (
-                <div
-                  key={post.id}
-                  className="mb-2 break-inside-avoid overflow-hidden rounded-xl bg-white shadow-soft"
-                  onClick={() => navigate(`/square?tab=${post.kind === 'treehole' ? 'treehole' : 'recommend'}`)}
-                >
-                  {post.images[0] && (
-                    <SafeImage src={post.images[0]} alt={post.title} kind={post.images[0] ? 'campus' : 'club'} className="h-[110px] w-full" rounded="rounded-none" />
-                  )}
-                  <div className="p-2">
-                    <div className="line-2 text-[11px] font-semibold leading-snug text-ink-800">{post.title}</div>
-                    {!post.images[0] && <div className="line-3 mt-1 text-[9.5px] leading-relaxed text-ink-400">{post.content}</div>}
-                    <div className="mt-1.5 flex items-center justify-between">
-                      <span className="flex min-w-0 items-center gap-1 text-[8px] text-ink-400">
-                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-hohai-50 text-[7px] font-bold text-hohai-600">
-                          {post.authorName.slice(0, 1)}
+              {feedPosts.slice(0, 8).map((post) => {
+                const liked = post.likedBy.includes(user.id);
+                const author = displayNameOf(post);
+                return (
+                  <div
+                    key={post.id}
+                    className="mb-2 break-inside-avoid overflow-hidden rounded-xl bg-white shadow-soft"
+                    onClick={() => navigate(`/square?tab=${post.kind === 'treehole' ? 'treehole' : 'recommend'}&scope=all&post=${post.id}`)}
+                  >
+                    {post.images[0] && (
+                      <SafeImage src={post.images[0]} alt={post.title} kind={post.images[0] ? 'campus' : 'club'} className="h-[110px] w-full" rounded="rounded-none" />
+                    )}
+                    <div className="p-2">
+                      <div className="line-2 text-[11px] font-semibold leading-snug text-ink-800">{post.title}</div>
+                      {!post.images[0] && <div className="line-3 mt-1 text-[9.5px] leading-relaxed text-ink-400">{post.content}</div>}
+                      <div className="mt-1.5 flex items-center justify-between">
+                        <span className="flex min-w-0 items-center gap-1 text-[8px] text-ink-400">
+                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-hohai-50 text-[7px] font-bold text-hohai-600">
+                            {author.slice(0, 1)}
+                          </span>
+                          <span className="truncate">{author}</span>
                         </span>
-                        <span className="truncate">{post.authorName}</span>
-                      </span>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleLike(post.id);
-                        }}
-                        className={cn('flex items-center gap-0.5 text-[8.5px]', liked[post.id] ? 'text-danger' : 'text-ink-400')}
-                      >
-                        <Heart size={10} fill={liked[post.id] ? '#F43F5E' : 'none'} />
-                        {post.likes + (liked[post.id] ? 1 : 0)}
-                      </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePostLike(post.id);
+                          }}
+                          className={cn('flex items-center gap-0.5 text-[8.5px]', liked ? 'text-danger' : 'text-ink-400')}
+                        >
+                          <Heart size={10} fill={liked ? '#F43F5E' : 'none'} />
+                          {post.likes}
+                        </button>
+                      </div>
+                      <div className="mt-1 text-[7.5px] text-ink-300">{formatRelative(post.createdAt)} · {CAMPUS_NAME[post.campusId]}</div>
                     </div>
-                    <div className="mt-1 text-[7.5px] text-ink-300">{formatRelative(post.createdAt)} · {CAMPUS_NAME[post.campusId]}</div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
-        <div className="mt-3 flex items-center justify-center gap-1 text-[8.5px] text-ink-300">
+        <button
+          onClick={() => setQuote((prev) => pickRandomHohaiQuote(prev))}
+          className="mt-3 flex w-full items-center justify-center gap-1 text-[8.5px] text-ink-300 active:opacity-70"
+        >
           <BadgeCheck size={10} />
-          河海不择细流，故能就其深 · 你的每一分浪花都在建设校园 · v{APP_VERSION}
-        </div>
+          {quote} · 你的每一分浪花都在建设校园 · v{APP_VERSION}
+        </button>
       </div>
     </div>
   );

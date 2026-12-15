@@ -11,15 +11,17 @@ import type { CampusId, SessionRole, User } from '../shared/types';
 import {
   currentRole,
   currentUser,
+  getGrowthPoints,
   getPoints,
   getTodayPoints,
   getViewedCampus,
   setRole as persistRole,
   setViewedCampus as persistCampus,
+  settleDueIotOrders,
   unreadCount,
 } from '../services/dataService';
 import { getLevel } from '../shared/utils';
-import { probeHealth, subscribeConnection, type ConnectionMode } from '../services/api';
+import { probeHealth, startHealthMonitor, subscribeConnection, type ConnectionMode } from '../services/api';
 import { installGlobalErrorLogging, logger } from '../services/logger';
 import type { Achievement } from '../services/dataService';
 
@@ -38,6 +40,7 @@ interface AppContextValue {
   role: SessionRole;
   campusId: CampusId;
   points: number;
+  growthPoints: number;
   todayPoints: number;
   level: ReturnType<typeof getLevel>;
   unread: number;
@@ -84,8 +87,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     installGlobalErrorLogging();
     const unsub = subscribeConnection(setConnection);
     probeHealth(800);
+    const stopHealthMonitor = startHealthMonitor();
+    /* 全局 IoT 到点完单扫描：离开宿舍页也准点完成并推送通知 */
+    const iotTimer = window.setInterval(() => {
+      if (settleDueIotOrders().length) setRev((r) => r + 1);
+    }, 5000);
     return () => {
       unsub();
+      stopHealthMonitor();
+      window.clearInterval(iotTimer);
     };
   }, []);
 
@@ -109,6 +119,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return getPoints(user.id);
   }, [rev, user.id]);
 
+  const growthPoints = useMemo(() => {
+    void rev;
+    return getGrowthPoints(user.id);
+  }, [rev, user.id]);
+
   const todayPoints = useMemo(() => {
     void rev;
     return getTodayPoints(user.id);
@@ -119,7 +134,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return unreadCount(user.id);
   }, [rev, user.id]);
 
-  const level = useMemo(() => getLevel(points), [points]);
+  const level = useMemo(() => getLevel(growthPoints), [growthPoints]);
 
   const switchRole = useCallback(
     (next: SessionRole) => {
@@ -149,6 +164,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     role,
     campusId,
     points,
+    growthPoints,
     todayPoints,
     level,
     unread,

@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Gift, Ticket, Trophy } from 'lucide-react';
 import {
   BackHeader,
@@ -20,6 +20,7 @@ import {
   dormRanking,
   getWeeklyPoints,
   listRedemptions,
+  listSkins,
   listWelfare,
   redeemWelfare,
 } from '../services/dataService';
@@ -49,15 +50,35 @@ const PODIUM = [
 
 export function Welfare() {
   const navigate = useNavigate();
-  const { campusId, rev, bump, user, points, level, toast } = useApp();
-  const [zone, setZone] = useState<WelfareZone>('magazine');
+  const [params, setParams] = useSearchParams();
+  const { campusId, rev, bump, user, points, growthPoints, level, toast } = useApp();
+  /* 「我的楼栋」仅在浏览校区与常驻校区一致时展示 */
+  const atHomeCampus = campusId === user.homeCampusId;
+  const zoneParam = params.get('zone') as WelfareZone | null;
+  const [zone, setZone] = useState<WelfareZone>(
+    zoneParam && WELFARE_ZONES.some((z) => z.key === zoneParam) ? zoneParam : 'magazine',
+  );
   const [target, setTarget] = useState<WelfareItem | null>(null);
+
+  /* URL ?zone= 深链：搜索或跳转直达对应福利分区 */
+  useEffect(() => {
+    const next = params.get('zone') as WelfareZone | null;
+    if (next && WELFARE_ZONES.some((z) => z.key === next)) setZone(next);
+  }, [params]);
+
+  const pickZone = (next: WelfareZone) => {
+    setZone(next);
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('zone', next);
+    setParams(nextParams, { replace: true });
+  };
 
   const weekly = useMemo(() => getWeeklyPoints(), [rev, campusId]);
   const ranking = useMemo(() => dormRanking(campusId), [rev, campusId]);
   const top8 = useMemo(() => ranking.slice(0, 8), [ranking]);
   const items = useMemo(() => listWelfare().filter((w) => w.zone === zone), [rev, zone, campusId]);
   const records = useMemo(() => listRedemptions().filter((r) => r.userId === user.id), [rev, user.id, campusId]);
+  const skins = useMemo(() => listSkins(), [rev]);
 
   const podiumRows: (RankRowView | undefined)[] = [top8[1], top8[0], top8[2]];
 
@@ -84,11 +105,12 @@ export function Welfare() {
           <div className="hohai-gradient px-3.5 py-3.5 text-white">
             <div className="flex items-end justify-between">
               <div>
-                <div className="text-[10px] text-white/70">我的浪花积分</div>
+                <div className="text-[10px] text-white/70">可用浪花积分</div>
                 <div className="tnum mt-0.5 text-[28px] font-black leading-none">{points}</div>
+                <div className="mt-1 text-[9.5px] text-white/80">成长值 {growthPoints} · {level.current.name}</div>
               </div>
               <div className="text-right">
-                <div className="rounded-full bg-white/20 px-2 py-0.5 text-[9.5px]">段位 · {level.current.name}</div>
+                <div className="rounded-full bg-white/20 px-2 py-0.5 text-[9.5px]">兑换福利不扣成长值</div>
                 <div className="mt-1 text-[9.5px] text-white/80">本周贡献 +{weekly} 浪花</div>
               </div>
             </div>
@@ -96,7 +118,7 @@ export function Welfare() {
               <ProgressBar value={level.progress} color="#FFFFFF" height={5} className="!bg-white/20" />
               <div className="mt-1 flex items-center justify-between text-[9px] text-white/75">
                 <span>
-                  {level.next ? `再获 ${level.next.min - points} 分升级「${level.next.name}」` : '已达最高段位「百川治水官」'}
+                  {level.next ? `成长值再获 ${level.next.min - growthPoints} 分升级「${level.next.name}」` : '已达最高段位「百川治水官」'}
                 </span>
                 <span className="tnum">{level.progress}%</span>
               </div>
@@ -118,7 +140,7 @@ export function Welfare() {
               if (!row) {
                 return <div key={meta.key} className="flex-1" />;
               }
-              const mine = row.building === user.dormBuilding;
+              const mine = atHomeCampus && row.building === user.dormBuilding;
               return (
                 <div key={row.building} className="flex flex-1 flex-col items-center">
                   <div className="truncate text-[11px] font-bold text-ink-800">{row.building}</div>
@@ -143,7 +165,7 @@ export function Welfare() {
 
           <div className="mt-2 space-y-1">
             {top8.slice(3).map((row) => {
-              const mine = row.building === user.dormBuilding;
+              const mine = atHomeCampus && row.building === user.dormBuilding;
               return (
                 <div
                   key={row.building}
@@ -166,11 +188,17 @@ export function Welfare() {
           </div>
         </Card>
 
+        {!atHomeCampus && (
+          <p className="mt-1.5 rounded-lg bg-[#FFF7E6] px-2.5 py-1.5 text-[9px] leading-relaxed text-[#92600A]">
+            当前浏览{CAMPUS_NAME[campusId]}荣誉榜，切回常驻校区（{CAMPUS_NAME[user.homeCampusId]}）后才会高亮「我的楼栋」。
+          </p>
+        )}
+
         <div className="mt-4">
           <Segmented<WelfareZone>
             size="sm"
             value={zone}
-            onChange={setZone}
+            onChange={pickZone}
             options={WELFARE_ZONES.map((z) => ({ value: z.key, label: z.label }))}
           />
           <div className="mt-1 px-1 text-[9.5px] text-ink-400">
@@ -186,7 +214,10 @@ export function Welfare() {
             {items.length === 0 ? (
               <EmptyState icon={<Gift size={24} />} title="该专区暂无可兑换福利" desc="其他专区的联名与特权也许更适合你" />
             ) : (
-              items.map((item) => (
+              items.map((item) => {
+                const owned =
+                  item.effect === 'skin' && typeof item.skinId === 'number' && skins.includes(item.skinId);
+                return (
                 <Card key={item.id} className="p-2.5">
                   <div className="flex gap-2.5">
                     <SafeImage src={item.image} alt={item.title} kind="shop" className="h-[70px] w-[70px] shrink-0" />
@@ -205,15 +236,20 @@ export function Welfare() {
                         <span className="text-[9px] text-ink-300">库存 {item.stock}</span>
                         <button
                           onClick={() => setTarget(item)}
-                          className="rounded-md hohai-gradient px-2.5 py-1 text-[10px] font-semibold text-white active:scale-95"
+                          disabled={owned}
+                          className={cn(
+                            'rounded-md px-2.5 py-1 text-[10px] font-semibold active:scale-95',
+                            owned ? 'bg-hohai-50 text-ink-300' : 'hohai-gradient text-white',
+                          )}
                         >
-                          兑换
+                          {owned ? '已拥有' : '兑换'}
                         </button>
                       </div>
                     </div>
                   </div>
                 </Card>
-              ))
+                );
+              })
             )}
           </div>
         </div>

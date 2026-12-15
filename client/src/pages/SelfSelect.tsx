@@ -65,31 +65,53 @@ export function SelfSelect() {
   const [storageImg, setStorageImg] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const reqSeqRef = useRef(0);
   const user = currentUser();
   const today = getTodayPoints();
+
+  /* 游客写操作前置拦截：打开抽屉前先完成认证，避免填完表单才报错 */
+  const guardGuest = (): boolean => {
+    if (role !== 'guest') return false;
+    toast('请先到「我的」完成统一认证登录', 'error');
+    navigate('/profile');
+    return true;
+  };
 
   const viewCanteen = canteens.find((c) => c.id === currentCanteenId) ?? canteens[0];
 
   const onFile = async (file?: File) => {
     if (!file) return;
+    const seq = reqSeqRef.current + 1;
+    reqSeqRef.current = seq;
     try {
       const [big, small] = await Promise.all([compressImage(file, 800, 0.8), compressImage(file, 360, 0.7)]);
+      if (seq !== reqSeqRef.current) return;
       setPreview(big);
       setStorageImg(small);
       setAiLoading(true);
       const rec = await recognizeFood(big);
+      if (seq !== reqSeqRef.current) return;
+      if (rec.source === 'local') {
+        setForm((f) => ({ ...f, name: '' }));
+        toast('当前离线未启用云端识图，请手动填写菜名或选用下方示例菜图', 'info');
+        return;
+      }
       setForm({ name: rec.name, category: rec.category, price: String(rec.price) });
       toast(`AI 已识别：${rec.name}`, 'success');
     } catch {
-      toast('图片处理失败，请重试', 'error');
+      if (seq === reqSeqRef.current) toast('图片处理失败，请重试', 'error');
     } finally {
-      setAiLoading(false);
+      if (seq === reqSeqRef.current) setAiLoading(false);
     }
   };
 
   const submitPublish = () => {
     if (!form.name.trim()) {
       toast('请填写菜名', 'error');
+      return;
+    }
+    if (!storageImg) {
+      toast('上新必须附带菜品实拍图，请拍照或选择示例菜图', 'error');
       return;
     }
     const res = publishDish({
@@ -126,7 +148,13 @@ export function SelfSelect() {
         subtitle={`${CAMPUS_NAME[campusId]} · 实时出炉情报`}
         onBack={() => navigate(-1)}
         right={
-          <button onClick={() => setPublishOpen(true)} className="flex items-center gap-1 rounded-lg bg-hohai-700 px-2.5 py-1.5 text-[10.5px] font-semibold text-white active:scale-95">
+          <button
+            onClick={() => {
+              if (guardGuest()) return;
+              setPublishOpen(true);
+            }}
+            className="flex items-center gap-1 rounded-lg bg-hohai-700 px-2.5 py-1.5 text-[10.5px] font-semibold text-white active:scale-95"
+          >
             <Plus size={12} />
             上新
           </button>

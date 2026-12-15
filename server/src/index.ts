@@ -11,14 +11,38 @@ import { createIotRouter } from './routes/iot';
 import { createAiRouter } from './routes/ai';
 import { CAMPUS_META } from './shared/campusGeoConfig';
 
-const APP_VERSION = '1.6.7';
-const APP_BUILD = '2026.12.14';
-const PORT = Number(process.env.PORT || 8787);
+const APP_VERSION = '1.9.3';
+const APP_BUILD = '2026.12.15';
+const PORT = Number(process.env.PORT || 3001);
 const prisma = new PrismaClient();
 const startedAt = Date.now();
 
 const app = express();
-app.use(cors());
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+function originAllowed(origin?: string): boolean {
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'https:' && /(^|\.)traesite\.cn$/i.test(url.hostname)) return true;
+    if (url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')) return true;
+  } catch {
+    /* 非法 Origin 直接拒绝 */
+  }
+  return false;
+}
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      callback(null, originAllowed(origin));
+    },
+  }),
+);
 app.use(express.json({ limit: '10mb' }));
 app.use(requestLogger());
 app.use('/api/iot', createIotRouter(prisma));
@@ -28,26 +52,31 @@ const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : 
 const num = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 
 app.get('/api/health', async (_req, res) => {
-  let db = false;
   try {
-    await prisma.$queryRaw`SELECT 1`;
-    db = true;
+    let db = false;
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      db = true;
+    } catch (err) {
+      log('warn', 'db', 'SQLite 未就绪', String(err));
+    }
+    res.json({
+      ok: db,
+      app: 'Howave',
+      version: APP_VERSION,
+      build: APP_BUILD,
+      uptime: Math.round((Date.now() - startedAt) / 1000),
+      db,
+      aiConfigured: Boolean(process.env.AI_API_KEY),
+      aiModel: process.env.AI_TEXT_MODEL || 'glm-4-flash',
+      aiQueue: queueSize(),
+      logDir: logDir(),
+      now: new Date().toISOString(),
+    });
   } catch (err) {
-    log('warn', 'db', 'SQLite 未就绪', String(err));
+    log('error', 'health', '健康检查失败', String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
   }
-  res.json({
-    ok: true,
-    app: '水之子 ShuiZhiZi',
-    version: APP_VERSION,
-    build: APP_BUILD,
-    uptime: Math.round((Date.now() - startedAt) / 1000),
-    db,
-    aiConfigured: Boolean(process.env.AI_API_KEY),
-    aiModel: process.env.AI_TEXT_MODEL || 'glm-4.7-flash',
-    aiQueue: queueSize(),
-    logDir: logDir(),
-    now: new Date().toISOString(),
-  });
 });
 
 app.get('/api/version', (_req, res) => {
@@ -58,6 +87,95 @@ app.get('/api/version', (_req, res) => {
     schema: 'db-v10',
     engine: 'Express · Prisma 6 · SQLite · 智谱 BigModel',
     history: [
+      {
+        version: '1.9.3',
+        date: '2026-12-15',
+        highlights: ['拼车大厅三校区互通可见：拼车单默认查询全部校区并展示发起校区徽章，支持跨校占坑与发起人通知；校巴班次仍按当前校区联动'],
+      },
+      {
+        version: '1.9.2',
+        date: '2026-12-15',
+        highlights: ['拼车大厅改为页内自由表单发布：出发地 / 目的地 / 日期时间 / 缺人数 / 备注，发布即置顶；占坑、满员标记与发布人取消闭环，CampusRecord 本地持久化并镜像后端'],
+      },
+      {
+        version: '1.9.1',
+        date: '2026-12-15',
+        highlights: ['班级群三校区物理隔离与权限收敛，投票 / 接龙 / 群文件真实下载与多选上传，消息精准路由；IoT 在线先确认后扣券与全局完单，番茄钟跨页保活与余位提醒持久化；校巴真实时钟、集市与广场细节修复、河海金句随机轮播与死代码清理'],
+      },
+      {
+        version: '1.9.0',
+        date: '2026-12-15',
+        highlights: ['九大模块升级：广场顶栏隐藏、自定义番茄钟、课表搜索与年月周、奥蓝直出 PDF 与表单推送、宿舍纯电费、社团打卡解锁认可、自定义匿名拦截、AI 多轮对话、班级群布局精简'],
+      },
+      {
+        version: '1.8.0',
+        date: '2026-12-15',
+        highlights: ['手机壳 fixed 包含块修复悬浮按钮沉底，班级群顶部新增群文件 / 接龙 / 投票 / 作业协作栏，群文件内外严格隔离'],
+      },
+      {
+        version: '1.7.9',
+        date: '2026-12-15',
+        highlights: ['真机排版四处修复，自习番茄钟与填数校准上线，积分成长值分离，新增常驻班级群'],
+      },
+      {
+        version: '1.7.8',
+        date: '2026-12-15',
+        highlights: ['全站 6 大 AI 场景接入智谱免费大模型，问答自动注入三校区实时数据，线上免填 Key 可用'],
+      },
+      {
+        version: '1.7.7',
+        date: '2026-12-15',
+        highlights: ['修复游客写操作与角色校区展示，补齐空教室审批、院级公告、班级群协作与浴室实况'],
+      },
+      {
+        version: '1.7.6',
+        date: '2026-12-15',
+        highlights: ['海宝全部动态能力回归，互动地图新增伴游播报、一键换装与点亮印章欢呼'],
+      },
+      {
+        version: '1.7.5',
+        date: '2026-12-15',
+        highlights: ['地图回归干净官方底图，三校区 9 大标志性地标印章上线，集齐解锁「三校区行走者」'],
+      },
+      {
+        version: '1.7.4',
+        date: '2026-12-14',
+        highlights: ['互动地图推出 2.5D 微缩校园沙盘（v1.7.5 已移除，回归干净底图）'],
+      },
+      {
+        version: '1.7.3',
+        date: '2026-12-14',
+        highlights: ['品牌命名规范校准：中文名「水之子」与英文名「Howave」双语并行'],
+      },
+      {
+        version: '1.7.2',
+        date: '2026-12-14',
+        highlights: ['全新 Howave 品牌开机动画，一次播放、可跳过，并适配减少动态效果'],
+      },
+      {
+        version: '1.7.1',
+        date: '2026-12-14',
+        highlights: [
+          '三校区地图地标按真实建筑质心校准，服务端校区中心与前端完全一致',
+          '新增双底图坐标纠偏，街景底图与校园标点零偏移',
+        ],
+      },
+      {
+        version: '1.7.0',
+        date: '2026-12-14',
+        highlights: [
+          '班级群接龙收到确认、空教室借用申请与素拓学分进度统一复用现有记录结构',
+          '安全守护、宿舍空机与取衣提醒、帖子置顶卡核销四类轻量闭环上线',
+        ],
+      },
+      {
+        version: '1.6.8',
+        date: '2026-12-14',
+        highlights: [
+          '修复绩点口径：GPA 按 4.0 制学分加权，加权成绩改为百分制加权平均并按学期联动',
+          '本地数据按当前用户隔离，游客只读；资料被下载时向上传者推送分成通知',
+        ],
+      },
       {
         version: '1.6.7',
         date: '2026-12-14',
@@ -104,14 +222,14 @@ app.get('/api/version', (_req, res) => {
           '智谱国内免费云端 AI 接入：1 并发串行队列、超时重试、备用模型与输出清洗，免费额度零 429',
           '学业成长四频道：三赢课程百科 / 考研校招 / 资料共享 / 课表旁听，教师工作台可真实查收私密建议',
           '我的 C 位内嵌统一认证与三端自适应：学生宿舍、后勤工作台、教师反馈信箱一键直达',
-          '河海福利商城三专区：杂志社联名文创、大牌学生特权、免费打印券 / 置顶卡 / 4 套海宝 Live2D 皮肤',
+          '河海福利商城三专区：杂志社联名文创、大牌学生特权、免费打印券 / 置顶卡 / 4 套海宝皮肤',
         ],
       },
       {
         version: '1.4.0',
         date: '2026-12-13',
         highlights: [
-          'Leaflet 三级底图兜底与 4 图层切换，文化印章与 Live2D 海宝联动',
+          'Leaflet 真实地理互动地图与三校区文化印章',
           '宿舍生活三子 Tab：洗衣机按次购买、云打印取件码、教学楼咖啡取杯码',
           '自习打卡 / 校准余座、拼车大厅占坑、报修建言成果墙与 AI 润色示例',
         ],
@@ -157,53 +275,83 @@ app.get('/api/version', (_req, res) => {
 });
 
 app.get('/api/bootstrap', async (_req, res) => {
-  const [users, canteens, dishes, posts, records] = await Promise.all([
-    prisma.user.findMany({ orderBy: { createdAt: 'asc' } }),
-    prisma.canteen.findMany({ orderBy: { name: 'asc' } }),
-    prisma.dailyDish.findMany({ orderBy: { heat: 'desc' } }),
-    prisma.communityPost.findMany({ orderBy: { createdAt: 'desc' }, take: 30 }),
-    prisma.campusRecord.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
-  ]);
-  res.json({ ok: true, campus: CAMPUS_META, users, canteens, dishes, posts, records });
+  try {
+    const [users, canteens, dishes, posts, records] = await Promise.all([
+      prisma.user.findMany({ orderBy: { createdAt: 'asc' } }),
+      prisma.canteen.findMany({ orderBy: { name: 'asc' } }),
+      prisma.dailyDish.findMany({ orderBy: { heat: 'desc' } }),
+      prisma.communityPost.findMany({ orderBy: { createdAt: 'desc' }, take: 30 }),
+      prisma.campusRecord.findMany({ orderBy: { createdAt: 'desc' }, take: 50 }),
+    ]);
+    res.json({ ok: true, campus: CAMPUS_META, users, canteens, dishes, posts, records });
+  } catch (err) {
+    log('error', 'bootstrap', '启动数据加载失败', String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
+  }
 });
 
 app.get('/api/users', async (_req, res) => {
-  res.json({ ok: true, users: await prisma.user.findMany({ orderBy: { createdAt: 'asc' } }) });
+  try {
+    res.json({ ok: true, users: await prisma.user.findMany({ orderBy: { createdAt: 'asc' } }) });
+  } catch (err) {
+    log('error', 'users', '用户列表查询失败', String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
+  }
 });
 
 app.get('/api/canteens', async (req, res) => {
-  const campusId = str(req.query.campusId);
-  res.json({
-    ok: true,
-    canteens: await prisma.canteen.findMany({
-      where: campusId ? { campusId } : undefined,
-      orderBy: { name: 'asc' },
-    }),
-  });
+  try {
+    const campusId = str(req.query.campusId);
+    res.json({
+      ok: true,
+      canteens: await prisma.canteen.findMany({
+        where: campusId ? { campusId } : undefined,
+        orderBy: { name: 'asc' },
+      }),
+    });
+  } catch (err) {
+    log('error', 'canteens', '食堂列表查询失败', String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
+  }
 });
 
 app.get('/api/dishes', async (req, res) => {
-  const campusId = str(req.query.campusId);
-  res.json({
-    ok: true,
-    dishes: await prisma.dailyDish.findMany({
-      where: campusId ? { campusId } : undefined,
-      orderBy: { heat: 'desc' },
-    }),
-  });
+  try {
+    const campusId = str(req.query.campusId);
+    res.json({
+      ok: true,
+      dishes: await prisma.dailyDish.findMany({
+        where: campusId ? { campusId } : undefined,
+        orderBy: { heat: 'desc' },
+      }),
+    });
+  } catch (err) {
+    log('error', 'dishes', '菜牌查询失败', String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
+  }
 });
 
 app.get('/api/records', async (req, res) => {
-  const kind = str(req.query.kind);
-  const campusId = str(req.query.campusId);
-  res.json({
-    ok: true,
-    records: await prisma.campusRecord.findMany({
-      where: { ...(kind ? { kind } : {}), ...(campusId ? { campusId } : {}) },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    }),
-  });
+  try {
+    const kind = str(req.query.kind);
+    const campusId = str(req.query.campusId);
+    /* 入校报备包含访客姓名 / 车牌 / 凭证码，公开记录接口一律脱敏过滤 */
+    if (kind === 'gate_pass') {
+      res.json({ ok: true, records: [] });
+      return;
+    }
+    res.json({
+      ok: true,
+      records: await prisma.campusRecord.findMany({
+        where: { ...(kind ? { kind } : { kind: { not: 'gate_pass' } }), ...(campusId ? { campusId } : {}) },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+    });
+  } catch (err) {
+    log('error', 'records', '记录查询失败', String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
+  }
 });
 
 app.post('/api/client-logs', (req, res) => {
@@ -216,6 +364,62 @@ app.post('/api/client-logs', (req, res) => {
   });
   res.json({ ok: true, received: entries.length });
 });
+
+/** 镜像白名单：前端 dataService 明确声明过的 action，未知 action 一律拒绝 */
+const MIRROR_ACTIONS = new Set([
+  'crowding',
+  'dish-status',
+  'dish-push',
+  'dish-publish',
+  'dish-subscribe',
+  'device-status',
+  'dorm-notice',
+  'repair-advance',
+  'iot-order',
+  'iot-complete',
+  'post-create',
+  'partner-join',
+  'lostfound-claim',
+  'club-signup',
+  'club-checkin',
+  'club-vote',
+  'market-create',
+  'market-message',
+  'market-order',
+  'shop-order',
+  'errand-create',
+  'errand-take',
+  'errand-delivering',
+  'errand-complete',
+  'proposal-create',
+  'proposal-support',
+  'course-claim',
+  'course-advice',
+  'course-guide',
+  'carpool-create',
+  'carpool-join',
+  'carpool-cancel',
+  'study-checkin',
+  'study-calibrate',
+  'study-focus',
+  'job-apply',
+  'career-join',
+  'gate-pass',
+  'gate-pass-approve',
+  'class-group-confirm',
+  'class-notice',
+  'class-vote-create',
+  'class-relay-create',
+  'class-file-upload',
+  'aolan-room',
+  'aolan-form',
+  'aolan-review',
+  'campus-notice',
+  'top-card',
+  'welfare-redeem',
+  'stamp-light',
+  'reset',
+]);
 
 async function handleMirror(action: string, payload: Record<string, unknown>) {
   switch (action) {
@@ -251,7 +455,14 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
       if (!canteen) break;
       const exists = await prisma.dailyDish.findFirst({ where: { canteenId, name } });
       if (exists) {
-        await prisma.dailyDish.update({ where: { id: exists.id }, data: { image: str(payload.image, exists.image), price: num(payload.price, exists.price), status: 'fresh' } });
+        /* 仅后勤可改价与状态；学生晒图只更新图片，防止镜像绕过价格保护 */
+        const isStaff = str(payload.role) === 'staff';
+        await prisma.dailyDish.update({
+          where: { id: exists.id },
+          data: isStaff
+            ? { image: str(payload.image, exists.image), price: num(payload.price, exists.price), status: 'fresh' }
+            : { image: str(payload.image, exists.image) },
+        });
       } else {
         await prisma.dailyDish.create({
           data: {
@@ -262,7 +473,7 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
             price: num(payload.price, 10),
             image: str(payload.image),
             status: 'fresh',
-            publishedBy: 'user_student_1',
+            publishedBy: str(payload.userId, 'user_student_1'),
             pushedAt: new Date(),
             boostUntil: new Date(Date.now() + 3 * 3600 * 1000),
           },
@@ -280,8 +491,8 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
           content: str(payload.content),
           images: JSON.stringify(payload.images ?? []),
           tags: JSON.stringify(payload.tags ?? []),
-          authorId: 'user_student_1',
-          authorName: '海宝同学',
+          authorId: str(payload.userId, 'user_student_1'),
+          authorName: str(payload.userName, '海宝同学'),
         },
       });
       break;
@@ -296,9 +507,9 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
           originalPrice: payload.originalPrice === undefined ? null : num(payload.originalPrice),
           image: str(payload.image),
           description: str(payload.description),
-          sellerId: 'user_student_1',
-          sellerName: '海宝同学',
-          building: '7号楼',
+          sellerId: str(payload.userId, 'user_student_1'),
+          sellerName: str(payload.userName, '海宝同学'),
+          building: str(payload.building, '7号楼'),
           tags: JSON.stringify(payload.tags ?? []),
         },
       });
@@ -314,8 +525,8 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
           to: str(payload.to, '宿舍'),
           reward: num(payload.reward, 5),
           deadlineText: str(payload.deadlineText, '今天'),
-          publisherId: 'user_student_1',
-          publisherName: '海宝同学',
+          publisherId: str(payload.userId, 'user_student_1'),
+          publisherName: str(payload.userName, '海宝同学'),
         },
       });
       break;
@@ -329,7 +540,7 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
           content: str(payload.content),
           location: str(payload.location),
           images: JSON.stringify(payload.images ?? []),
-          authorName: '海宝同学',
+          authorName: str(payload.userName, '海宝同学'),
           timeline: JSON.stringify([{ key: 'submit', label: '提交', done: true }]),
         },
       });
@@ -337,35 +548,70 @@ async function handleMirror(action: string, payload: Record<string, unknown>) {
     }
     case 'shop-order':
     case 'welfare-redeem':
-    case 'stamp-light':
-    case 'reset': {
+    case 'stamp-light': {
       await prisma.campusRecord.create({
         data: {
           kind: action === 'shop-order' ? 'shop_order' : action === 'welfare-redeem' ? 'welfare_redeem' : 'notification',
           payload: JSON.stringify(payload),
-          campusId: 'jiangning',
-          userId: 'user_student_1',
+          campusId: str(payload.campusId, 'jiangning'),
+          userId: str(payload.userId, 'user_student_1'),
         },
       });
       break;
     }
-    default: {
+    case 'device-status': {
+      const deviceId = str(payload.deviceId);
+      if (!deviceId) break;
       await prisma.campusRecord.create({
-        data: { kind: 'notification', payload: JSON.stringify({ action, payload }) },
+        data: {
+          kind: 'device_status',
+          campusId: str(payload.campusId, 'jiangning'),
+          userId: str(payload.userId, 'user_student_1'),
+          payload: JSON.stringify({ deviceId, status: str(payload.status, 'online') }),
+        },
       });
+      break;
+    }
+    case 'reset': {
+      const userId = str(payload.userId);
+      if (!userId) break;
+      await prisma.campusRecord.deleteMany({ where: { userId } });
+      break;
+    }
+    default: {
+      /* 白名单内暂无落库语义的 action 直接忽略，不再乱写 notification 表 */
+      break;
     }
   }
 }
 
 app.post('/api/mirror/:action', async (req, res) => {
   const action = req.params.action;
-  const payload = ((req.body as { payload?: unknown })?.payload ?? {}) as Record<string, unknown>;
+  if (!MIRROR_ACTIONS.has(action)) {
+    res.status(400).json({ ok: false, error: 'unknown mirror action' });
+    return;
+  }
   try {
+    const body = (req.body ?? {}) as { payload?: unknown; userId?: unknown; userName?: unknown };
+    const rawPayload = (body.payload ?? {}) as Record<string, unknown>;
+    const userId = str(body.userId, str(rawPayload.userId));
+    if (userId && userId !== 'guest') {
+      const exists = await prisma.user.findUnique({ where: { id: userId } });
+      if (!exists) {
+        res.status(400).json({ ok: false, error: 'invalid userId' });
+        return;
+      }
+    }
+    const payload: Record<string, unknown> = {
+      ...rawPayload,
+      userId,
+      userName: str(body.userName, str(rawPayload.userName)),
+    };
     await handleMirror(action, payload);
     res.json({ ok: true, action });
   } catch (err) {
-    log('warn', 'mirror', `${action} 镜像失败`, String(err));
-    res.json({ ok: false, action });
+    log('error', 'mirror', `${action} 镜像失败`, String(err));
+    res.status(500).json({ ok: false, message: '服务暂时不可用' });
   }
 });
 
@@ -381,19 +627,19 @@ if (fs.existsSync(clientDist)) {
   });
 } else {
   app.get('/', (_req, res) => {
-    res.json({ app: '水之子 ShuiZhiZi API', version: APP_VERSION, health: '/api/health' });
+    res.json({ app: 'Howave API', version: APP_VERSION, health: '/api/health' });
   });
 }
 
 const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   const message = err instanceof Error ? err.message : String(err);
   log('error', 'express', `未捕获异常：${message}`, err instanceof Error ? err.stack : undefined);
-  res.status(500).json({ ok: false, error: '服务器内部错误' });
+  res.status(500).json({ ok: false, message: '服务暂时不可用', error: '服务器内部错误' });
 };
 app.use(errorHandler);
 
 const server = app.listen(PORT, async () => {
-  log('info', 'boot', `水之子后端已启动 http://127.0.0.1:${PORT}`, {
+  log('info', 'boot', `水之子（Howave）后端已启动 http://127.0.0.1:${PORT}`, {
     version: APP_VERSION,
     build: APP_BUILD,
     aiConfigured: Boolean(process.env.AI_API_KEY),

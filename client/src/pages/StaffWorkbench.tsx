@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Building2,
@@ -25,6 +25,7 @@ import {
 } from '../components/ui';
 import { useApp } from '../store/AppProvider';
 import { GatePassApproval } from '../components/GatePassModule';
+import { AolanApprovalList } from '../components/AolanApproval';
 import { CAMPUS_NAME, cn, formatRelative } from '../shared/utils';
 import { CAMPUS_TABS, DEVICE_META, DISH_STATUS_META, DORM_NOTICE_META } from '../shared/constants';
 import { getDormBuildings } from '../shared/campusGeoConfig';
@@ -35,8 +36,10 @@ import {
   listDevices,
   listDishes,
   listDormNotices,
+  listPendingRoomRequests,
   publishDormNotice,
   pushDish,
+  reviewRoomRequest,
   setDeviceStatus,
   setDishOnShelf,
   staffStats,
@@ -62,6 +65,10 @@ export function StaffWorkbench() {
     setSearchParams(next === 'canteen' ? {} : { tab: next }, { replace: true });
   };
   const [dormCampus, setDormCampus] = useState<CampusId>(campusId);
+  /* 顶栏浏览校区切换时，宿管校区同步跟随 */
+  useEffect(() => {
+    setDormCampus(campusId);
+  }, [campusId]);
   const [building, setBuilding] = useState('全校区宿舍');
   const [noticeType, setNoticeType] = useState<DormNoticeType>('water');
   const [title, setTitle] = useState('');
@@ -133,6 +140,9 @@ export function StaffWorkbench() {
       />
 
       <div className="px-3 pt-2">
+        <div className="mb-2">
+          <AolanApprovalList campusId={campusId} />
+        </div>
         <Segmented
           value={campusId}
           onChange={(v) => {
@@ -394,6 +404,14 @@ export function StaffWorkbench() {
 
             <SectionHeader
               className="mt-3"
+              title="空教室借用审批"
+              subtitle="学生申请 · 一键批准 / 驳回后自动回推通知"
+              icon={<CheckCircle2 size={13} className="text-hohai-600" />}
+            />
+            <RoomApprovalList campusId={campusId} />
+
+            <SectionHeader
+              className="mt-3"
               title="报修工单"
               subtitle={`${CAMPUS_NAME[campusId]} · 接单维修 → 标记完工自动回推通知`}
               icon={<Wrench size={13} className="text-hohai-600" />}
@@ -484,6 +502,53 @@ export function StaffWorkbench() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** 空教室借用审批：批准 / 驳回后奥蓝申请状态与申请人通知同步更新 */
+function RoomApprovalList({ campusId }: { campusId: CampusId }) {
+  const { rev, bump, toast } = useApp();
+  const items = useMemo(() => listPendingRoomRequests(campusId), [campusId, rev]);
+
+  const review = (recordId: string, approved: boolean) => {
+    const res = reviewRoomRequest(recordId, approved);
+    toast(res.message, res.ok ? 'success' : 'error');
+    if (res.ok) bump();
+  };
+
+  if (items.length === 0) {
+    return <Card className="px-3 py-3 text-center text-[9.5px] text-ink-400">本校区暂无待审批的空教室借用</Card>;
+  }
+
+  return (
+    <div className="space-y-2">
+      {items.map((it) => (
+        <Card key={it.recordId} className="p-2.5">
+          <div className="flex items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-[11px] font-bold text-ink-900">{it.room}</span>
+            <Tag color="#0A6CA8" bg="#EAF3FB">{it.status}</Tag>
+          </div>
+          <div className="mt-0.5 truncate text-[8.5px] text-ink-400">
+            {it.applicant} · {formatRelative(it.createdAt)}
+          </div>
+          <div className="mt-0.5 truncate text-[8.5px] text-ink-400">{it.note}</div>
+          <div className="mt-1.5 flex gap-1.5">
+            <button
+              onClick={() => review(it.recordId, true)}
+              className="flex-1 rounded-md bg-[#ECFDF5] py-1 text-[9px] font-bold text-[#0E6B4F] active:scale-95"
+            >
+              批准
+            </button>
+            <button
+              onClick={() => review(it.recordId, false)}
+              className="flex-1 rounded-md bg-[#FFF1F2] py-1 text-[9px] font-bold text-danger active:scale-95"
+            >
+              驳回
+            </button>
+          </div>
+        </Card>
+      ))}
     </div>
   );
 }

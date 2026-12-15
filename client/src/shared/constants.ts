@@ -154,8 +154,6 @@ export const HAIBAO_SKINS = [
 /** 河海行业筛选（考研校招频道） */
 export const CAREER_INDUSTRIES = ['水利央国企', '电网能源', '基建交通', '互联网AI', '选调'] as const;
 
-export const DEPT_OPTIONS = ['后勤保障处', '图书馆', '教务处', '信息化建设管理处', '体育部', '校团委'];
-
 export const TREEHOLE_TAGS = ['#吐槽', '#捞人', '#情感', '#瓜田'];
 export const PARTNER_TAGS = ['足球约球', '辩论观赛', '健美操打卡', '水利科创', '自习干饭'];
 

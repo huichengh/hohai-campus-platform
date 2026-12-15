@@ -40,7 +40,7 @@ export function log(level: LogLevel, scope: string, message: string, data?: unkn
   } catch {
     /* ignore */
   }
-  const tag = `[水之子/${scope}]`;
+  const tag = `[Howave/${scope}]`;
   if (level === 'error') console.error(tag, message, data ?? '');
   else if (level === 'warn') console.warn(tag, message, data ?? '');
   else console.log(tag, message);

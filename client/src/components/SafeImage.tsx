@@ -47,7 +47,7 @@ interface SafeImageProps {
 
 /** 全站统一图片组件：加载失败或空地址时降级为河海风 SVG，杜绝裂图 */
 export function SafeImage({ src, alt, kind = 'food', className, imgClassName, rounded }: SafeImageProps) {
-  const fallback = useMemo(() => fallbackSvg(kind, alt || '水之子'), [kind, alt]);
+  const fallback = useMemo(() => fallbackSvg(kind, alt || '水之子 Howave'), [kind, alt]);
   const [current, setCurrent] = useState(src || fallback);
   const [loaded, setLoaded] = useState(false);
 

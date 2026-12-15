@@ -1,8 +1,8 @@
 {
   "name": "shuizhizi",
-  "version": "1.6.7",
+  "version": "1.9.3",
   "private": true,
-  "description": "水之子 ShuiZhiZi · 河海大学 AI 驱动五方共赢智慧校园全栈应用",
+  "description": "水之子（Howave）· 河海大学 AI 驱动五方共赢智慧校园全栈应用",
   "scripts": {
     "install:all": "npm --prefix client install && npm --prefix server install",
     "dev": "concurrently -n client,server -c cyan,magenta \"npm --prefix client run dev\" \"npm --prefix server run dev\"",

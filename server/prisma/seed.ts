@@ -18,22 +18,34 @@ const canteens = [
 ];
 
 const dishes = [
+  /* 与前端 client/src/shared/seedData.ts 的菜品 ID / 名称 / 价格 / 状态完全对齐 */
   { id: 'd_jn_1', canteenId: 'c_jn_dcs', campusId: 'jiangning', name: '金汤肥牛', category: 'meat', price: 16, status: 'fresh', heat: 96, subscribers: '["user_student_1"]', pushedAt: new Date() },
   { id: 'd_jn_2', canteenId: 'c_jn_dcs', campusId: 'jiangning', name: '清炒时蔬', category: 'veg', price: 5, status: 'enough', heat: 63 },
   { id: 'd_jn_3', canteenId: 'c_jn_dcs', campusId: 'jiangning', name: '番茄鸡蛋面', category: 'staple', price: 9, status: 'low', heat: 72 },
   { id: 'd_jn_4', canteenId: 'c_jn_dcs', campusId: 'jiangning', name: '紫菜蛋花汤', category: 'soup', price: 3, status: 'enough', heat: 58 },
-  { id: 'd_jn_5', canteenId: 'c_jn_jjs', campusId: 'jiangning', name: '石锅拌饭', category: 'staple', price: 13, status: 'fresh', heat: 91 },
-  { id: 'd_jn_6', canteenId: 'c_jn_jjs', campusId: 'jiangning', name: '香辣鸡腿', category: 'meat', price: 11, status: 'low', heat: 84 },
-  { id: 'd_jn_7', canteenId: 'c_jn_nss', campusId: 'jiangning', name: '牛肉拉面', category: 'staple', price: 12, status: 'fresh', heat: 94 },
-  { id: 'd_jn_8', canteenId: 'c_jn_nss', campusId: 'jiangning', name: '手抓羊肉', category: 'meat', price: 18, status: 'low', heat: 79 },
+  { id: 'd_jn_5', canteenId: 'c_jn_dcs', campusId: 'jiangning', name: '叠翠红烧肉', category: 'meat', price: 15, status: 'enough', heat: 88 },
+  { id: 'd_jn_6', canteenId: 'c_jn_jjs', campusId: 'jiangning', name: '石锅拌饭', category: 'staple', price: 13, status: 'fresh', heat: 91 },
+  { id: 'd_jn_7', canteenId: 'c_jn_jjs', campusId: 'jiangning', name: '香辣鸡腿', category: 'meat', price: 11, status: 'low', heat: 84 },
+  { id: 'd_jn_8', canteenId: 'c_jn_jjs', campusId: 'jiangning', name: '菌菇鸡汤', category: 'soup', price: 6, status: 'enough', heat: 60 },
+  { id: 'd_jn_9', canteenId: 'c_jn_nss', campusId: 'jiangning', name: '牛肉拉面', category: 'staple', price: 12, status: 'fresh', heat: 94 },
+  { id: 'd_jn_10', canteenId: 'c_jn_nss', campusId: 'jiangning', name: '手抓羊肉', category: 'meat', price: 18, status: 'low', heat: 79 },
+  { id: 'd_jn_11', canteenId: 'c_jn_nss', campusId: 'jiangning', name: '凉拌黄瓜', category: 'veg', price: 4, status: 'enough', heat: 60 },
+  { id: 'd_jn_12', canteenId: 'c_jn_nss', campusId: 'jiangning', name: '羊肉汤', category: 'soup', price: 8, status: 'soldout', heat: 62 },
   { id: 'd_xk_1', canteenId: 'c_xk_js', campusId: 'xikanglu', name: '金水小笼包', category: 'staple', price: 10, status: 'fresh', heat: 97 },
   { id: 'd_xk_2', canteenId: 'c_xk_js', campusId: 'xikanglu', name: '盐水鸭', category: 'meat', price: 14, status: 'enough', heat: 80 },
-  { id: 'd_xk_3', canteenId: 'c_xk_xsc', campusId: 'xikanglu', name: '番茄牛腩饭', category: 'meat', price: 15, status: 'fresh', heat: 89 },
+  { id: 'd_xk_3', canteenId: 'c_xk_js', campusId: 'xikanglu', name: '鸭血粉丝汤', category: 'soup', price: 9, status: 'low', heat: 74 },
+  { id: 'd_xk_4', canteenId: 'c_xk_xsc', campusId: 'xikanglu', name: '番茄牛腩饭', category: 'meat', price: 15, status: 'fresh', heat: 89 },
+  { id: 'd_xk_5', canteenId: 'c_xk_xsc', campusId: 'xikanglu', name: '蒜蓉西兰花', category: 'veg', price: 6, status: 'enough', heat: 61 },
+  { id: 'd_xk_6', canteenId: 'c_xk_xsc', campusId: 'xikanglu', name: '赤豆元宵', category: 'soup', price: 5, status: 'enough', heat: 58 },
   { id: 'd_cz_1', canteenId: 'c_cz_1', campusId: 'changzhou', name: '茶韵虾仁', category: 'meat', price: 17, status: 'fresh', heat: 93 },
   { id: 'd_cz_2', canteenId: 'c_cz_1', campusId: 'changzhou', name: '金坛米糕', category: 'staple', price: 4, status: 'enough', heat: 70 },
-  { id: 'd_cz_3', canteenId: 'c_cz_2', campusId: 'changzhou', name: '铁板豆腐', category: 'veg', price: 8, status: 'fresh', heat: 90 },
-  { id: 'd_cz_4', canteenId: 'c_cz_3', campusId: 'changzhou', name: '长荡湖鱼汤面', category: 'staple', price: 13, status: 'fresh', heat: 95 },
-  { id: 'd_cz_5', canteenId: 'c_cz_3', campusId: 'changzhou', name: '清蒸白鱼', category: 'meat', price: 20, status: 'low', heat: 86 },
+  { id: 'd_cz_3', canteenId: 'c_cz_1', campusId: 'changzhou', name: '长荡湖藕粉', category: 'soup', price: 6, status: 'enough', heat: 59 },
+  { id: 'd_cz_4', canteenId: 'c_cz_2', campusId: 'changzhou', name: '铁板豆腐', category: 'veg', price: 8, status: 'fresh', heat: 90 },
+  { id: 'd_cz_5', canteenId: 'c_cz_2', campusId: 'changzhou', name: '香煎鸡排', category: 'meat', price: 12, status: 'low', heat: 82 },
+  { id: 'd_cz_6', canteenId: 'c_cz_2', campusId: 'changzhou', name: '杂粮饭', category: 'staple', price: 3, status: 'enough', heat: 55 },
+  { id: 'd_cz_7', canteenId: 'c_cz_3', campusId: 'changzhou', name: '长荡湖鱼汤面', category: 'staple', price: 13, status: 'fresh', heat: 95 },
+  { id: 'd_cz_8', canteenId: 'c_cz_3', campusId: 'changzhou', name: '清蒸白鱼', category: 'meat', price: 20, status: 'low', heat: 86 },
+  { id: 'd_cz_9', canteenId: 'c_cz_3', campusId: 'changzhou', name: '时令蔬菜', category: 'veg', price: 5, status: 'enough', heat: 57 },
 ];
 
 const courses = [
@@ -58,17 +70,17 @@ const posts = [
   { id: 'post1', kind: 'treehole', scope: 'all', campusId: 'jiangning', title: '致高楼通宵自习攻略（亲测有效）', content: '致高楼 3 楼西侧靠窗插座最多，22:00 后基本安静，带一件薄外套。', authorName: '海宝同学', tags: '["热议","自习"]', likes: 128 },
   { id: 'post2', kind: 'treehole', scope: 'all', campusId: 'xikanglu', title: '图书馆旋转楼梯的黄昏，真的会记一辈子', content: '1986 年到现在，每一级台阶都被人走过。', authorName: '张教授', tags: '["表白墙","河海记忆"]', likes: 302 },
   { id: 'post3', kind: 'partner', scope: 'campus', campusId: 'jiangning', title: '周三下午足球约球，还差 2 人', content: '文体中心外场，5v5，水平佛系，主要图个出汗。', authorName: '阿泽', tags: '["足球约球"]', likes: 24 },
-  { id: 'post4', kind: 'lostfound', scope: 'campus', campusId: 'jiangning', title: '寻物：黑色充电宝，贴有河海校徽贴纸', content: '今天 10:00 左右在博学楼 201 遗失。', authorName: '一只水之子', tags: '["寻物"]', likes: 8 },
+  { id: 'post4', kind: 'lostfound', scope: 'campus', campusId: 'jiangning', title: '寻物：黑色充电宝，贴有河海校徽贴纸', content: '今天 10:00 左右在博学楼 201 遗失。', authorName: '一只小海宝', tags: '["寻物"]', likes: 8 },
 ];
 
 const clubs = [
-  { id: 'club_1', name: '水利科创社', campusId: 'changzhou', intro: '以长荡湖为天然实验室，做真实的水质监测与水文建模。', tags: '["水利科创","竞赛"]', badge: '五星社团', honorStars: '[{"year":"2024","title":"全国大学生水利创新设计大赛一等奖"},{"year":"2026","title":"校十佳社团"}]', members: 186, votes: 402, activity: '{"title":"长荡湖水质监测开放日","time":"本周六 09:00","place":"常州校区南门"}' },
+  { id: 'club_1', name: '水利科创社', campusId: 'changzhou', intro: '以长荡湖为天然实验室，做真实的水质监测与水文建模。', tags: '["水利科创","竞赛"]', badge: '年度荣誉星', honorStars: '[{"year":"2024","title":"全国大学生水利创新设计大赛一等奖"},{"year":"2026","title":"校十佳社团"}]', members: 186, votes: 402, activity: '{"title":"长荡湖水质监测开放日","time":"本周六 09:00","place":"常州校区南门"}' },
   { id: 'club_2', name: '辩论队', campusId: 'jiangning', intro: '校赛常客，每周二四晚训练，欢迎零基础。', tags: '["辩论赛"]', badge: '活力新锐', honorStars: '[{"year":"2025","title":"华语辩论世界杯南京赛区八强"}]', members: 74, votes: 288, activity: '{"title":"校赛模拟辩","time":"周四 19:00","place":"博学楼 101"}' },
   { id: 'club_3', name: '河海杂志社', campusId: 'xikanglu', intro: '《河海青年》编辑团队，记录校园与人，做有温度的校刊。', tags: '["校刊","文创"]', badge: '年度荣誉星', honorStars: '[{"year":"2025","title":"江苏省高校优秀校刊"},{"year":"2026","title":"校园文化建设特别贡献奖"}]', members: 45, votes: 512, activity: '{"title":"秋季号读者见面会","time":"周五 18:30","place":"西康路图书馆报告厅"}' },
 ];
 
 async function main() {
-  console.log('开始写入水之子 SQLite 演示数据…');
+  console.log('开始写入水之子（Howave）SQLite 演示数据…');
 
   await prisma.pointLog.deleteMany();
   await prisma.dailyDish.deleteMany();

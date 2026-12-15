@@ -44,43 +44,20 @@ button {
 }
 
 @layer components {
-  .card {
-    @apply rounded-2xl bg-white shadow-soft border border-white/70;
-  }
-  .card-flat {
-    @apply rounded-2xl bg-white border border-hohai-100/80;
-  }
   .hohai-gradient {
     background-image: linear-gradient(135deg, #004b97 0%, #00a6d6 100%);
-  }
-  .hohai-text-gradient {
-    background-image: linear-gradient(135deg, #004b97 0%, #00a6d6 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
-  .chip {
-    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium;
   }
   .press {
     @apply active:scale-[0.97] transition-transform duration-150;
   }
-  .hide-scrollbar {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-  .hide-scrollbar::-webkit-scrollbar {
-    display: none;
-  }
+  .hide-scrollbar,
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
   }
+  .hide-scrollbar::-webkit-scrollbar,
   .no-scrollbar::-webkit-scrollbar {
     display: none;
-  }
-  .section-title {
-    @apply text-[15px] font-bold text-ink-900 tracking-tight;
   }
   .glass {
     background: rgba(255, 255, 255, 0.72);
@@ -116,6 +93,105 @@ button {
   }
 }
 
+/* Howave 品牌开机动画 */
+@keyframes howave-emblem-in {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes howave-ripple {
+  0% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+@keyframes howave-wave {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes howave-fade-up {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes howave-letter {
+  0% {
+    letter-spacing: 0.5em;
+    opacity: 0;
+  }
+  100% {
+    letter-spacing: 0.08em;
+    opacity: 1;
+  }
+}
+
+@keyframes howave-splash-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+
+.howave-emblem-in {
+  animation: howave-emblem-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.howave-ripple {
+  animation: howave-ripple 1400ms ease-out infinite;
+}
+.howave-wave {
+  animation: howave-wave 6s linear infinite;
+}
+.howave-fade-up {
+  animation: howave-fade-up 480ms ease-out both;
+}
+.howave-letter {
+  animation: howave-letter 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.howave-splash-out {
+  animation: howave-splash-out 300ms ease-out forwards;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .howave-emblem-in,
+  .howave-ripple,
+  .howave-wave,
+  .howave-fade-up,
+  .howave-letter {
+    animation: none;
+  }
+  .howave-ripple,
+  .howave-wave {
+    display: none;
+  }
+}
+
 /* Leaflet 容器与控件统一河海风 */
 .leaflet-container {
   font-family: inherit;
@@ -130,20 +206,8 @@ button {
   color: #004b97 !important;
   border-radius: 10px !important;
 }
-.leaflet-popup-content-wrapper {
-  border-radius: 14px !important;
-  box-shadow: 0 12px 30px -16px rgba(0, 75, 151, 0.5) !important;
-}
-.leaflet-popup-content {
-  margin: 10px 12px !important;
-  font-size: 12px !important;
-  line-height: 1.5 !important;
-}
-.leaflet-popup-tip {
-  box-shadow: none !important;
-}
 
-/* 海宝 Live2D 风格眼睛 */
+/* 海宝眼睛 */
 @keyframes hb-blink {
   0%,
   92%,
@@ -161,6 +225,73 @@ button {
 }
 .hb-eye-delay {
   animation-delay: 0.12s;
+}
+
+/* 海宝点击物理反馈：双翅扇动 + 弹性轻跳 */
+@keyframes hb-jump {
+  0% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-9px) scale(1.035);
+  }
+  62% {
+    transform: translateY(-2px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+@keyframes hb-wing-l {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-30deg);
+  }
+  56% {
+    transform: rotate(7deg);
+  }
+  78% {
+    transform: rotate(-13deg);
+  }
+}
+@keyframes hb-wing-r {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(25deg);
+  }
+  56% {
+    transform: rotate(-4deg);
+  }
+  78% {
+    transform: rotate(10deg);
+  }
+}
+.hb-jump {
+  animation: hb-jump 460ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.hb-wing-l {
+  animation: hb-wing-l 460ms ease-in-out;
+  transform-box: view-box;
+  transform-origin: 62px 118px;
+}
+.hb-wing-r {
+  animation: hb-wing-r 460ms ease-in-out;
+  transform-box: view-box;
+  transform-origin: 118px 116px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-jump,
+  .hb-wing-l,
+  .hb-wing-r {
+    animation: none;
+  }
 }
 
 /* 数字滚动等宽 */

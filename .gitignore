@@ -4,6 +4,11 @@ dist-ssr/
 *.local
 .env
 .env.local
+server/.env
+ai-gateway/.env
+**/.env.local
+**/.env.*.local
+!*.env.example
 *.db
 *.db-journal
 server/prisma/*.db

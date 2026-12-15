@@ -6,6 +6,7 @@ import {
   Building2,
   ChefHat,
   ChevronDown,
+  ChevronRight,
   KeyRound,
   LogOut,
   QrCode,
@@ -15,6 +16,7 @@ import {
   Sparkles,
   Ticket,
   UserCheck,
+  Users,
   Waves,
   Wifi,
   WifiOff,
@@ -35,8 +37,11 @@ import { useApp } from '../store/AppProvider';
 import { DORM_NOTICE_META, HAIBAO_SKINS, LOGIN_ROLES, ROLE_META } from '../shared/constants';
 import { CAMPUS_NAME, CAMPUS_SHORT, cn, formatRelative } from '../shared/utils';
 import {
+  classGroupName,
   getDorm,
   listAchievements,
+  listClassGroups,
+  listClassNotices,
   listDormNotices,
   listRedemptions,
   listSkins,
@@ -46,13 +51,21 @@ import {
   staffStats,
   teacherStats,
 } from '../services/dataService';
-import { askAI, getTempKey, setTempKey } from '../services/aiClient';
-import { APP_BUILD, APP_NAME, APP_VERSION, VERSION_HISTORY } from '../shared/version';
+import { AI_GATEWAY, aiCloudReady, askAI, getTempKey, setTempKey } from '../services/aiClient';
+import { APP_BUILD, APP_NAME, APP_VERSION, VERSION_HISTORY, pickRandomHohaiQuote } from '../shared/version';
 import type { RoleId } from '../shared/types';
+
+/** 统一认证账号前缀决定身份：STAFF-* 后勤、T-* 教师、其余学生 */
+function roleOfAccount(account: string): RoleId {
+  const value = account.trim().toUpperCase();
+  if (value.startsWith('STAFF-')) return 'staff';
+  if (value.startsWith('T-')) return 'teacher';
+  return 'student';
+}
 
 export function Profile() {
   const navigate = useNavigate();
-  const { user, role, campusId, level, points, rev, bump, switchRole, toast, connection, setPasscodeOpen } = useApp();
+  const { user, role, campusId, level, points, growthPoints, rev, bump, switchRole, toast, setPasscodeOpen } = useApp();
   const [authOpen, setAuthOpen] = useState(false);
   const [studentNo, setStudentNo] = useState('');
   const [password, setPassword] = useState('');
@@ -60,8 +73,10 @@ export function Profile() {
   const [resetOpen, setResetOpen] = useState(false);
   const [engineOpen, setEngineOpen] = useState(false);
   const [keyDraft, setKeyDraft] = useState(getTempKey());
+  const [keySaved, setKeySaved] = useState(Boolean(getTempKey()));
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState('');
+  const [quote, setQuote] = useState(() => pickRandomHohaiQuote());
 
   const redemptions = useMemo(() => listRedemptions(), [rev]);
   const subscriptions = useMemo(() => listSubscriptions(), [rev]);
@@ -69,6 +84,14 @@ export function Profile() {
   const skins = useMemo(() => listSkins(), [rev]);
   const unlockedCount = achievements.filter((a) => a.unlocked).length;
   const dorm = useMemo(() => getDorm(), [rev]);
+  const classInfo = useMemo(() => {
+    const home = user.homeCampusId;
+    const notices = listClassNotices(home);
+    const pending = listClassGroups(home).filter(
+      (g) => g.confirmed < g.need && !(g.confirmedBy ?? []).includes(user.id),
+    ).length;
+    return { name: classGroupName(home), latest: notices[0]?.title ?? '暂无班级通知', pending };
+  }, [user.homeCampusId, user.id, rev]);
   const staff = useMemo(() => staffStats(campusId), [rev, campusId]);
   const teacher = useMemo(() => teacherStats(), [rev]);
   const dormNotice = useMemo(
@@ -77,15 +100,25 @@ export function Profile() {
   );
 
   const needAuth = role === 'guest' || authOpen;
+  const staffLike = role === 'staff' || role === 'teacher';
+  const aiOnline = keySaved || aiCloudReady();
+  const aiMode = keySaved
+    ? '会话 Key 直连'
+    : aiCloudReady()
+      ? AI_GATEWAY
+        ? '云端 AI 网关在线'
+        : '同源后端在线'
+      : '本地实时引擎';
 
   const login = () => {
     if (!studentNo.trim() || !password.trim()) {
       toast('请输入学号与统一认证密码', 'error');
       return;
     }
-    switchRole('student');
+    const accountRole = roleOfAccount(studentNo);
+    switchRole(accountRole);
     setAuthOpen(false);
-    toast(`${studentNo.trim()} 统一认证成功，欢迎回来`, 'success');
+    toast(`${studentNo.trim()} 统一认证成功，${ROLE_META[accountRole].persona}欢迎回来`, 'success');
     setStudentNo('');
     setPassword('');
   };
@@ -105,6 +138,7 @@ export function Profile() {
 
   const saveKey = () => {
     setTempKey(keyDraft.trim());
+    setKeySaved(Boolean(keyDraft.trim()));
     toast(keyDraft.trim() ? '智谱 Key 已保存到当前浏览器会话' : '已清除临时 Key，将使用本地引擎', 'success');
   };
 
@@ -114,7 +148,13 @@ export function Profile() {
     try {
       const res = await askAI('用一句话介绍河海大学三校区的智慧校园服务');
       const label =
-        res.source === 'cloud-direct' ? '云端直连' : res.source === 'cloud-server' ? '后端云端' : '本地引擎';
+        res.source === 'cloud-direct'
+          ? '会话 Key 直连'
+          : res.source === 'cloud-server'
+            ? AI_GATEWAY
+              ? '云端 AI 网关在线'
+              : '同源后端在线'
+            : '本地实时引擎';
       setTestResult(`${label} · ${res.text.slice(0, 48)}…`);
     } catch {
       setTestResult('本地引擎可用，AI 会自动降级，无需担心');
@@ -152,8 +192,8 @@ export function Profile() {
                   value={studentNo}
                   onChange={(e) => setStudentNo(e.target.value)}
                   className={inputClass}
-                  placeholder="学号 · 例如 2024010101"
-                  inputMode="numeric"
+                  placeholder={staffLike ? '工号 · 例如 STAFF-2048' : '学号 · 例如 2024010101'}
+                  inputMode={staffLike ? 'text' : 'numeric'}
                 />
                 <input
                   type="password"
@@ -228,7 +268,7 @@ export function Profile() {
                     <span className="text-[9.5px] text-white/80">{user.college}</span>
                   </div>
                   <div className="mt-1 text-[9px] text-white/65">
-                    {role === 'staff' ? '工号' : '学号'} {user.studentNo} · {CAMPUS_NAME[user.homeCampusId]}
+                    {staffLike ? '工号' : '学号'} {user.studentNo} · {CAMPUS_NAME[user.homeCampusId]}
                   </div>
                 </div>
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/15 text-[17px] font-black">
@@ -240,16 +280,17 @@ export function Profile() {
                 <div className="flex items-center justify-between text-[9.5px]">
                   <span className="font-semibold text-white/90">水之子成长 · {level.current.name}</span>
                   <span className="tnum text-white/70">
-                    {level.next ? `距「${level.next.name}」还差 ${Math.max(0, level.next.min - points)} 分` : '已达最高段位'}
+                    {level.next ? `距「${level.next.name}」还差 ${Math.max(0, level.next.min - growthPoints)} 成长值` : '已达最高段位'}
                   </span>
                 </div>
                 <ProgressBar value={level.progress} color="#FFFFFF" height={5} className="mt-1.5" />
                 <div className="mt-1.5 flex items-center justify-between">
                   <span className="flex items-center gap-1 text-[9px] text-white/70">
-                    <Waves size={10} /> 浪花积分
+                    <Waves size={10} /> 可用浪花积分
                   </span>
                   <span className="tnum text-[16px] font-black leading-none">{points}</span>
                 </div>
+                <div className="mt-1 text-[8.5px] text-white/60">成长值 {growthPoints} · 兑换福利只扣浪花，不扣成长值</div>
               </div>
 
               <div className="mt-2.5 flex gap-2">
@@ -286,7 +327,7 @@ export function Profile() {
                 </div>
               </div>
               <span className="shrink-0 rounded-lg bg-hohai-50 px-2 py-1 text-[9px] font-semibold text-hohai-700">
-                水电 {dorm.electricity}kWh
+                剩余电量 {dorm.electricity.toFixed(1)}kWh
               </span>
             </div>
             {dormNotice ? (
@@ -322,6 +363,33 @@ export function Profile() {
               ))}
             </div>
           </Card>
+        )}
+
+        {role === 'student' && (
+          <button
+            onClick={() => navigate('/class-group')}
+            className="mt-2 w-full rounded-2xl bg-white p-3 text-left shadow-soft active:scale-[0.99]"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
+                <Users size={16} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[11.5px] font-bold text-ink-900">我的班级群</span>
+                <span className="mt-0.5 block truncate text-[9px] text-ink-400">{classInfo.name} · 共 36 人</span>
+              </span>
+              {classInfo.pending > 0 ? (
+                <span className="shrink-0 rounded-full bg-danger px-2 py-[2px] text-[9px] font-bold text-white">
+                  {classInfo.pending} 条待确认
+                </span>
+              ) : (
+                <ChevronRight size={14} className="shrink-0 text-ink-300" />
+              )}
+            </div>
+            <div className="mt-2 truncate rounded-lg bg-hohai-50/70 px-2 py-1.5 text-[9.5px] text-ink-600">
+              {classInfo.latest}
+            </div>
+          </button>
         )}
 
         {role === 'staff' && (
@@ -385,6 +453,30 @@ export function Profile() {
                 </span>
               ))}
             </div>
+          </button>
+        )}
+
+        {(role === 'student' || role === 'teacher') && (
+          <button
+            onClick={() => navigate('/class-group')}
+            className="mt-2 flex w-full items-center gap-2.5 rounded-2xl bg-white p-3 text-left shadow-soft active:scale-[0.99]"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-hohai-50 text-hohai-700">
+              <Users size={16} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11.5px] font-bold text-ink-900">
+                {role === 'teacher' ? '所带班级群 · 发布班级通知' : '我的班级群 · 通知 / 群聊 / 班级信息'}
+              </span>
+              <span className="mt-0.5 block truncate text-[9px] text-ink-400">
+                {classInfo.name} · 通知 / 群聊 / 班级信息
+              </span>
+            </span>
+            {classInfo.pending > 0 ? (
+              <Tag color="#B45309" bg="#FFF7E6">{classInfo.pending} 条待确认</Tag>
+            ) : (
+              <ChevronRight size={14} className="shrink-0 text-ink-300" />
+            )}
           </button>
         )}
 
@@ -526,7 +618,7 @@ export function Profile() {
           icon={<Sparkles size={13} className="text-[#C8A24A]" />}
         />
         <Card className="flex items-center gap-2 p-3">
-          <Live2DHaiBao skin={user.avatarSkin} size={92} />
+          <Live2DHaiBao skin={user.avatarSkin} size={92} bubbleAlign="left" />
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-bold text-ink-900">白鹭「海宝」</div>
             <p className="mt-0.5 text-[8.5px] leading-relaxed text-ink-400">
@@ -541,9 +633,9 @@ export function Profile() {
                     key={s.id}
                     disabled={!owned}
                     onClick={() => {
-                      setHaiBaoSkin(s.id);
-                      bump();
-                      toast(`海宝已换装「${s.name}」`, 'success');
+                      const res = setHaiBaoSkin(s.id);
+                      toast(res.ok ? `海宝已换装「${s.name}」` : res.message, res.ok ? 'success' : 'error');
+                      if (res.ok) bump();
                     }}
                     className={cn(
                       'flex items-center gap-1 rounded-full border px-2 py-[3px] text-[8.5px] font-medium',
@@ -577,14 +669,14 @@ export function Profile() {
             className="flex w-full items-center justify-between px-3 py-2.5 active:bg-hohai-50/60"
           >
             <span className="flex items-center gap-1.5 text-[11px] font-bold text-ink-800">
-              {connection === 'online' ? (
+              {aiOnline ? (
                 <Wifi size={13} className="text-[#0E6B4F]" />
               ) : (
                 <WifiOff size={13} className="text-[#B45309]" />
               )}
-              {connection === 'online' ? '云端已连接' : '当前为本地引擎'}
-              <Tag color={connection === 'online' ? '#0E6F5C' : '#B45309'} bg={connection === 'online' ? '#ECFDF5' : '#FFF7ED'}>
-                {connection === 'online' ? '后端在线' : '静态可用'}
+              {aiOnline ? aiMode : '当前为本地引擎'}
+              <Tag color={aiOnline ? '#0E6F5C' : '#B45309'} bg={aiOnline ? '#ECFDF5' : '#FFF7ED'}>
+                {aiOnline ? '云端可用' : '静态可用'}
               </Tag>
             </span>
             <ChevronDown size={14} className={cn('text-ink-300 transition-transform', engineOpen && 'rotate-180')} />
@@ -595,9 +687,9 @@ export function Profile() {
                 <div className="rounded-xl bg-hohai-50/70 px-2 py-1.5">
                   <div className="text-[8.5px] text-ink-400">云端模型</div>
                   <div className="mt-0.5 text-[10px] font-semibold text-ink-700">
-                    {connection === 'online' ? '智谱 glm-4.7-flash' : '未连接后端'}
+                    {aiOnline ? '智谱 glm-4-flash' : '未启用云端'}
                   </div>
-                  <div className="mt-0.5 text-[7.5px] text-ink-300">串行队列 · 备用 glm-z1-flash</div>
+                  <div className="mt-0.5 text-[7.5px] text-ink-300">串行队列 · 备用 glm-4.7-flash / glm-z1-flash</div>
                 </div>
                 <div className="rounded-xl bg-[#ECFDF5] px-2 py-1.5">
                   <div className="text-[8.5px] text-[#0E6B4F]">本地引擎</div>
@@ -632,7 +724,7 @@ export function Profile() {
                 </div>
                 {testResult && <p className="mt-1 rounded-lg bg-hohai-50 px-2 py-1 text-[8.5px] leading-relaxed text-ink-500">{testResult}</p>}
                 <p className="mt-1 text-[8px] leading-relaxed text-ink-300">
-                  不填 Key 也能完整演示：后端在线走服务器队列，公开静态链接自动使用本地实时引擎，全站零报错。
+                  不填 Key 也能完整演示：网关或后端在线时走云端队列，否则自动使用本地实时引擎。本地演示数据保存在当前浏览器 localStorage。
                 </p>
               </div>
 
@@ -698,8 +790,14 @@ export function Profile() {
           )}
         </Card>
 
-        <div className="mt-3 pb-1 text-center text-[8.5px] leading-relaxed text-ink-300">
-          水之子 v{APP_VERSION}
+        <button
+          onClick={() => setQuote((prev) => pickRandomHohaiQuote(prev))}
+          className="mt-3 block w-full text-center text-[8.5px] leading-relaxed text-ink-300 active:opacity-70"
+        >
+          {quote}
+        </button>
+        <div className="pb-1 pt-1 text-center text-[8.5px] leading-relaxed text-ink-300">
+          Howave v{APP_VERSION}
         </div>
       </div>
 

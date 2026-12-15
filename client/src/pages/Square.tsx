@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BadgeCheck,
@@ -35,7 +35,9 @@ import { ANON_MASKS, PARTNER_TAGS, TREEHOLE_TAGS } from '../shared/constants';
 import { CAMPUS_NAME, CAMPUS_SHORT, cn, compressImage, formatRelative } from '../shared/utils';
 import {
   addComment,
+  checkinClub,
   claimLostFound,
+  countTopCards,
   createPost,
   displayNameOf,
   joinPartner,
@@ -43,6 +45,8 @@ import {
   listPosts,
   signupClub,
   toggleLike,
+  useTopCardForPost,
+  validateAnonMask,
   voteClub,
 } from '../services/dataService';
 import type { Club, CommunityPost, PostKind } from '../shared/types';
@@ -98,10 +102,25 @@ export function Square() {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [clubId, setClubId] = useState<string | null>(null);
   const [comment, setComment] = useState('');
+  const topCards = useMemo(() => countTopCards(user.id), [rev, user.id]);
+
+  /* 首页跨校精选帖直达：?scope=all&post=xxx 自动切到看三校并展开详情 */
+  useEffect(() => {
+    const nextScope = params.get('scope');
+    const postId = params.get('post');
+    if (nextScope === 'all' || nextScope === 'campus') setScope(nextScope);
+    if (postId) {
+      setDetailId(postId);
+      const next = new URLSearchParams(params);
+      next.delete('post');
+      setParams(next, { replace: true });
+    }
+  }, [params, setParams]);
 
   const [publishOpen, setPublishOpen] = useState(false);
   const [anonymous, setAnonymous] = useState(false);
   const [mask, setMask] = useState(ANON_MASKS[0]);
+  const [customMask, setCustomMask] = useState('');
   const [partnerNeed, setPartnerNeed] = useState('4');
   const [partnerNote, setPartnerNote] = useState('');
   const [lostFormType, setLostFormType] = useState<'遗失' | '拾获'>('遗失');
@@ -115,13 +134,16 @@ export function Square() {
   });
   const fileRef = useRef<HTMLInputElement>(null);
 
+  /* 失物招领频道仅展示当前浏览校区数据 */
+  const effectiveScope: 'campus' | 'all' = tab === 'lostfound' ? 'campus' : scope;
+
   const posts = useMemo(() => {
-    const list = listPosts({ kind: kindOfTab(tab), scope, campusId });
+    const list = listPosts({ kind: kindOfTab(tab), scope: effectiveScope, campusId });
     if (tab === 'treehole' && treeTag) return list.filter((p) => p.tags.includes(treeTag));
     if (tab === 'partner' && partnerTag) return list.filter((p) => p.partner?.tag === partnerTag);
     if (tab === 'lostfound' && lostType !== 'all') return list.filter((p) => p.lostfound?.type === lostType);
     return list;
-  }, [rev, campusId, tab, scope, treeTag, partnerTag, lostType]);
+  }, [rev, campusId, tab, effectiveScope, treeTag, partnerTag, lostType]);
 
   const clubs = useMemo(() => listClubs(scope === 'campus' ? campusId : undefined), [rev, campusId, scope]);
   const detail = useMemo(() => posts.find((p) => p.id === detailId) ?? null, [posts, detailId]);
@@ -157,6 +179,7 @@ export function Square() {
     setForm({ title: '', content: '', tags: [], images: [], partnerTag: PARTNER_TAGS[0] });
     setAnonymous(treeholeMode);
     setMask(ANON_MASKS[0]);
+    setCustomMask('');
     setPartnerNeed('4');
     setPartnerNote('');
     setLostFormType('遗失');
@@ -167,7 +190,7 @@ export function Square() {
   const like = (postId: string) => {
     if (requireLogin('点赞需要登录')) return;
     const res = toggleLike(postId);
-    toast(res.liked ? '已点赞，感谢共鸣' : '已取消点赞', 'success');
+    toast(res.message, res.ok ? 'success' : 'error');
     bump();
   };
 
@@ -186,15 +209,15 @@ export function Square() {
 
   const onPickImages = async (files: File[]) => {
     if (!files.length) return;
-    const room = 3 - form.images.length;
+    const room = 9 - form.images.length;
     if (room <= 0) {
-      toast('最多上传 3 张图片', 'error');
+      toast('最多上传 9 张图片', 'error');
       return;
     }
     try {
-      const picked = await Promise.all(files.slice(0, room).map((f) => compressImage(f, 360, 0.7)));
-      setForm((prev) => ({ ...prev, images: [...prev.images, ...picked].slice(0, 3) }));
-      toast('图片已优化为 360px 小图，发布后即可查看', 'info');
+      const picked = await Promise.all(files.slice(0, room).map((f) => compressImage(f, 320, 0.7)));
+      setForm((prev) => ({ ...prev, images: [...prev.images, ...picked].slice(0, 9) }));
+      toast(`图片已优化为 320px 小图（${Math.min(files.length, room)} 张），发布后即可查看`, 'info');
     } catch {
       toast('图片处理失败，请重试', 'error');
     }
@@ -212,16 +235,24 @@ export function Square() {
       toast('请填写标题', 'error');
       return;
     }
+    const finalMask = customMask.trim() || mask;
+    if (treeholeMode && anonymous) {
+      const check = validateAnonMask(finalMask);
+      if (!check.ok) {
+        toast(check.message, 'error');
+        return;
+      }
+    }
     const res = createPost({
       kind: publishKind,
-      scope,
+      scope: publishKind === 'lostfound' ? 'campus' : scope,
       campusId,
       title: form.title.trim(),
       content: form.content.trim() || form.title.trim(),
       images: form.images,
       tags: treeholeMode && form.tags.length === 0 ? [TREEHOLE_TAGS[0]] : form.tags,
       anonymous: treeholeMode && anonymous,
-      anonMask: treeholeMode && anonymous ? mask : undefined,
+      anonMask: treeholeMode && anonymous ? finalMask : undefined,
       partner:
         publishKind === 'partner'
           ? { tag: form.partnerTag, need: Number(partnerNeed) || 4, note: partnerNote.trim() || undefined }
@@ -254,6 +285,13 @@ export function Square() {
 
   const doSignup = (club: Club) => {
     if (requireLogin('报名社团活动需要登录')) return;
+    const signed = club.activity.signups.includes(user.id);
+    if (signed) {
+      const res = checkinClub(club.id);
+      toast(res.message, res.ok ? 'success' : 'error');
+      if (res.ok) bump();
+      return;
+    }
     const res = signupClub(club.id);
     toast(res.message, res.ok ? 'success' : 'error');
     if (res.ok) {
@@ -263,7 +301,7 @@ export function Square() {
   };
 
   const doVote = (club: Club) => {
-    if (requireLogin('年度投票需要登录')) return;
+    if (requireLogin('活动认可需要登录')) return;
     const res = voteClub(club.id);
     toast(res.message, res.ok ? 'success' : 'error');
     if (res.ok) bump();
@@ -318,6 +356,7 @@ export function Square() {
   const renderLostBlock = (post: CommunityPost) => {
     if (!post.lostfound) return null;
     const info = post.lostfound;
+    const isOwner = post.authorId === user.id;
     return (
       <div className="mt-1.5 rounded-xl bg-[#FFF7EC] px-2 py-1.5">
         <div className="flex items-center justify-between">
@@ -329,7 +368,13 @@ export function Square() {
               <BadgeCheck size={10} /> 已认领
             </span>
           ) : (
-            <span className="text-[9px] font-semibold text-[#B45309]">核销奖励 +{info.reward} 浪花</span>
+            <span className="text-[9px] font-semibold text-[#B45309]">
+              {isOwner
+                ? '本人结案不加分'
+                : info.type === '遗失'
+                  ? `协助归还奖励 +${info.reward} 浪花`
+                  : `确认认领后拾获者 +${info.reward} 浪花`}
+            </span>
           )}
         </div>
         {info.contact && <div className="mt-1 truncate text-[8.5px] text-ink-400">联系：{info.contact}</div>}
@@ -344,7 +389,7 @@ export function Square() {
             info.claimed ? 'bg-white text-ink-300' : 'bg-[#B45309] text-white active:scale-[0.98]',
           )}
         >
-          {info.claimed ? '已完成核销' : '标记已认领'}
+          {info.claimed ? '已完成核销' : isOwner ? '标记已找回（结案）' : '标记已认领'}
         </button>
       </div>
     );
@@ -356,10 +401,7 @@ export function Square() {
         title="广场社区"
         subtitle={`${CAMPUS_NAME[campusId]} · 树洞 / 搭子 / 失物 / 社团`}
         onBack={() => navigate(-1)}
-      />
-
-      <div className="px-3">
-        <div className="sticky top-[53px] z-20 -mx-3 bg-hohai-50/95 px-3 pb-1 pt-1.5 backdrop-blur">
+        bottom={
           <div className="flex gap-1.5 overflow-x-auto hide-scrollbar">
             {TABS.map((t) => (
               <button
@@ -374,28 +416,32 @@ export function Square() {
               </button>
             ))}
           </div>
-        </div>
+        }
+      />
 
+      <div className="px-3">
         <div className="mt-1.5 flex items-center justify-between">
           <span className="text-[10px] text-ink-400">
             {tab === 'clubs'
-              ? `${scope === 'campus' ? CAMPUS_NAME[campusId] : '三校区'} · ${clubs.length} 个社团 · ${totalVotes} 票打榜`
-              : `${scope === 'campus' ? CAMPUS_NAME[campusId] : '三校区合并'} · ${posts.length} 条`}
+              ? `${scope === 'campus' ? CAMPUS_NAME[campusId] : '三校区'} · ${clubs.length} 个社团 · 活动认可 ${totalVotes}`
+              : `${effectiveScope === 'campus' ? CAMPUS_NAME[campusId] : '三校区合并'} · ${posts.length} 条`}
           </span>
-          <div className="flex rounded-full bg-white p-0.5 shadow-sm">
-            {(['campus', 'all'] as const).map((s) => (
-              <button
-                key={s}
-                onClick={() => setScope(s)}
-                className={cn(
-                  'rounded-full px-2.5 py-1 text-[10px] font-medium transition',
-                  scope === s ? 'bg-hohai-700 text-white' : 'text-ink-400',
-                )}
-              >
-                {s === 'campus' ? '本校区' : '看三校'}
-              </button>
-            ))}
-          </div>
+          {tab !== 'lostfound' && (
+            <div className="flex rounded-full bg-white p-0.5 shadow-sm">
+              {(['campus', 'all'] as const).map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setScope(s)}
+                  className={cn(
+                    'rounded-full px-2.5 py-1 text-[10px] font-medium transition',
+                    scope === s ? 'bg-hohai-700 text-white' : 'text-ink-400',
+                  )}
+                >
+                  {s === 'campus' ? '本校区' : '看三校'}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {tab === 'treehole' && (
@@ -470,9 +516,9 @@ export function Square() {
                 不设 1-5 星分级、不做垫底排名：荣誉按年份长期保留，其余社团统一展示「活力新锐 / 科技先锋」正向标签。
               </p>
               <div className="mt-1.5 flex items-center gap-2 text-[9px] text-[#B45309]">
-                <span className="rounded-full bg-white px-2 py-[2px] font-semibold">年度打榜 {totalVotes} 票</span>
-                <span className="rounded-full bg-white px-2 py-[2px] font-semibold">我已投 {myVoted} 个社团</span>
-                <span className="text-ink-300">每人每社团限 1 票</span>
+                <span className="rounded-full bg-white px-2 py-[2px] font-semibold">活动认可 {totalVotes}</span>
+                <span className="rounded-full bg-white px-2 py-[2px] font-semibold">我已认可 {myVoted} 个社团</span>
+                <span className="text-ink-300">报名并打卡后可认可 · 每人限 1 票</span>
               </div>
             </Card>
 
@@ -483,6 +529,7 @@ export function Square() {
                 const hasStar = club.honorStars.length > 0;
                 const years = club.honorStars.map((s) => s.year).join(' / ');
                 const signed = club.activity.signups.includes(user.id);
+                const checkedIn = (club.activity.checkedIn ?? []).includes(user.id);
                 const voted = club.votedBy.includes(user.id);
                 return (
                   <Card key={club.id} className="p-3" onClick={() => setClubId(club.id)}>
@@ -508,7 +555,7 @@ export function Square() {
                       </div>
                       <div className="shrink-0 text-right">
                         <div className="tnum text-[14px] font-black text-hohai-700">{club.votes}</div>
-                        <div className="text-[8.5px] text-ink-400">年度声量</div>
+                        <div className="text-[8.5px] text-ink-400">活动认可</div>
                       </div>
                     </div>
 
@@ -558,28 +605,39 @@ export function Square() {
                           e.stopPropagation();
                           doSignup(club);
                         }}
-                        disabled={signed}
+                        disabled={checkedIn}
                         className={cn(
                           'flex-1 rounded-lg py-2 text-[11px] font-semibold',
-                          signed ? 'bg-[#E7F7EF] text-[#0E9F6E]' : 'bg-hohai-700 text-white active:scale-[0.98]',
+                          checkedIn
+                            ? 'bg-[#E7F7EF] text-[#0E9F6E]'
+                            : signed
+                              ? 'bg-[#FFF7E6] text-[#92600A] active:scale-[0.98]'
+                              : 'bg-hohai-700 text-white active:scale-[0.98]',
                         )}
                       >
-                        {signed ? '已签到 · 素拓 +10' : '一键报名素拓签到'}
+                        {checkedIn ? '已报名并打卡 ✓' : signed ? '活动现场打卡（素拓 +0.4）' : '报名社团活动'}
                       </button>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
                           doVote(club);
                         }}
-                        disabled={voted}
+                        disabled={voted || !checkedIn}
                         className={cn(
                           'flex-1 rounded-lg py-2 text-[11px] font-semibold',
-                          voted ? 'bg-hohai-50 text-ink-300' : 'bg-hohai-50 text-hohai-700 active:scale-[0.98]',
+                          voted
+                            ? 'bg-hohai-50 text-ink-300'
+                            : checkedIn
+                              ? 'bg-hohai-50 text-hohai-700 active:scale-[0.98]'
+                              : 'bg-hohai-50 text-ink-300',
                         )}
                       >
-                        {voted ? '已投票' : `年度投票 · ${club.votes}`}
+                        {voted ? '已认可' : checkedIn ? `活动认可 · ${club.votes}` : '打卡后可认可'}
                       </button>
                     </div>
+                    {!checkedIn && (
+                      <p className="mt-1 text-center text-[8.5px] text-ink-300">需报名并完成活动打卡后方可投票</p>
+                    )}
                   </Card>
                 );
               })
@@ -711,7 +769,8 @@ export function Square() {
 
       <button
         onClick={openPublish}
-        className="fixed bottom-[86px] right-4 z-[60] flex h-[54px] w-[54px] flex-col items-center justify-center gap-0.5 rounded-full bg-gradient-to-br from-[#00A6D6] via-[#0B6FB5] to-[#004B97] text-white shadow-[0_14px_28px_-10px_rgba(0,75,151,0.85)] ring-4 ring-white/70 active:scale-95 lg:right-[calc((100vw-420px)/2+22px)]"
+        style={{ bottom: 'calc(76px + env(safe-area-inset-bottom, 0px))' }}
+        className="fixed right-4 z-[950] flex h-[54px] w-[54px] flex-col items-center justify-center gap-0.5 rounded-full bg-gradient-to-br from-[#00A6D6] via-[#0B6FB5] to-[#004B97] text-white shadow-[0_14px_28px_-10px_rgba(0,75,151,0.85)] ring-4 ring-white/70 active:scale-95"
       >
         <Plus size={20} strokeWidth={2.6} />
         <span className="text-[8px] font-semibold leading-none">发帖</span>
@@ -813,6 +872,26 @@ export function Square() {
               </span>
             </div>
 
+            {detail.authorId === user.id && (
+              <button
+                onClick={() => {
+                  const res = useTopCardForPost(detail.id);
+                  toast(res.message, res.ok ? 'success' : 'info');
+                  if (res.ok) bump();
+                }}
+                disabled={topCards === 0}
+                className={cn(
+                  'mt-2 flex w-full items-center justify-center gap-1 rounded-lg py-1.5 text-[10px] font-semibold active:scale-[0.99]',
+                  topCards > 0
+                    ? 'bg-[#FFF7E6] text-[#92600A] ring-1 ring-[#FDE68A]'
+                    : 'bg-hohai-50 text-ink-400',
+                )}
+              >
+                <Sparkles size={11} />
+                {topCards > 0 ? `核销置顶卡 · 曝光 24 小时（剩 ${topCards} 张）` : '暂无置顶卡 · 可到福利商城兑换'}
+              </button>
+            )}
+
             <div className="mt-2">
               <div className="text-[11px] font-bold text-ink-800">真实评论 {detail.comments.length}</div>
               {detail.comments.length === 0 ? (
@@ -842,25 +921,27 @@ export function Square() {
         onClose={() => setClubId(null)}
         title={currentClub?.name ?? '社团详情'}
         footer={
-          currentClub && (
-            <div className="flex gap-1.5">
-              <PrimaryButton
-                className="flex-1"
-                onClick={() => doSignup(currentClub)}
-                disabled={currentClub.activity.signups.includes(user.id)}
-              >
-                {currentClub.activity.signups.includes(user.id) ? '已签到' : '报名素拓签到'}
-              </PrimaryButton>
-              <PrimaryButton
-                variant="soft"
-                className="flex-1"
-                onClick={() => doVote(currentClub)}
-                disabled={currentClub.votedBy.includes(user.id)}
-              >
-                {currentClub.votedBy.includes(user.id) ? '已投票' : `年度投票 · ${currentClub.votes}`}
-              </PrimaryButton>
-            </div>
-          )
+          currentClub &&
+          (() => {
+            const signed = currentClub.activity.signups.includes(user.id);
+            const checkedIn = (currentClub.activity.checkedIn ?? []).includes(user.id);
+            const voted = currentClub.votedBy.includes(user.id);
+            return (
+              <div className="flex gap-1.5">
+                <PrimaryButton className="flex-1" onClick={() => doSignup(currentClub)} disabled={checkedIn}>
+                  {checkedIn ? '已报名并打卡 ✓' : signed ? '活动现场打卡（素拓 +0.4）' : '报名社团活动'}
+                </PrimaryButton>
+                <PrimaryButton
+                  variant="soft"
+                  className="flex-1"
+                  onClick={() => doVote(currentClub)}
+                  disabled={!checkedIn || voted}
+                >
+                  {voted ? '已认可' : '活动认可'}
+                </PrimaryButton>
+              </div>
+            );
+          })()
         }
       >
         {currentClub && (
@@ -954,7 +1035,9 @@ export function Square() {
           <div className="flex items-center gap-1.5 rounded-lg bg-hohai-50 px-2.5 py-1.5 text-[9.5px] text-ink-500">
             <span className="font-semibold text-hohai-700">发布类型</span>
             {publishLabel}
-            <span className="ml-auto text-ink-300">{scope === 'campus' ? '仅本校区可见' : '三校区可见'}</span>
+            <span className="ml-auto text-ink-300">
+              {publishKind === 'lostfound' || scope === 'campus' ? '仅本校区可见' : '三校区可见'}
+            </span>
           </div>
 
           <Field label="标题">
@@ -997,19 +1080,35 @@ export function Square() {
                 </span>
               </button>
               {anonymous && (
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {ANON_MASKS.map((m) => (
-                    <button
-                      key={m}
-                      onClick={() => setMask(m)}
-                      className={cn(
-                        'rounded-full px-2 py-1 text-[9.5px] font-medium',
-                        mask === m ? 'bg-[#5B21B6] text-white' : 'bg-white text-[#5B21B6]',
-                      )}
-                    >
-                      {m}
-                    </button>
-                  ))}
+                <div className="mt-1.5 space-y-1.5">
+                  <div className="flex flex-wrap gap-1">
+                    {ANON_MASKS.map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => {
+                          setMask(m);
+                          setCustomMask('');
+                        }}
+                        className={cn(
+                          'rounded-full px-2 py-1 text-[9.5px] font-medium',
+                          !customMask.trim() && mask === m ? 'bg-[#5B21B6] text-white' : 'bg-white text-[#5B21B6]',
+                        )}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    value={customMask}
+                    onChange={(e) => setCustomMask(e.target.value)}
+                    maxLength={12}
+                    placeholder="自定义匿名名称（2~12 字）"
+                    className={cn(inputClass, 'h-8 px-2 text-[10px]')}
+                  />
+                  <p className="text-[8.5px] text-[#7C3AED]">
+                    当前展示：{customMask.trim() || mask}
+                    <span className="ml-1 text-[#7C3AED]/70">· 涉官方 / 师长及违规词会被拦截</span>
+                  </p>
                 </div>
               )}
               <p className="mt-1 text-[8.5px] text-[#7C3AED]">
@@ -1110,7 +1209,7 @@ export function Square() {
             </Field>
           )}
 
-          <Field label="图片" hint="最多 3 张 · 仅存 360px 小图">
+          <Field label="图片" hint="最多 9 张 · 仅存 320px 小图">
             <div className="flex flex-wrap gap-1.5">
               {form.images.map((src, i) => (
                 <div key={`${src.slice(-12)}_${i}`} className="relative h-16 w-16 overflow-hidden rounded-lg">
@@ -1123,7 +1222,7 @@ export function Square() {
                   </button>
                 </div>
               ))}
-              {form.images.length < 3 && (
+              {form.images.length < 9 && (
                 <button
                   onClick={() => fileRef.current?.click()}
                   className="flex h-16 w-16 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-hohai-200 bg-hohai-50/60 text-hohai-500"
@@ -1149,7 +1248,7 @@ export function Square() {
 
           <div className="rounded-lg bg-hohai-50 px-2.5 py-2 text-[9px] leading-relaxed text-ink-500">
             <Camera size={10} className="mr-1 inline" />
-            图片会自动压缩为 360px 小图后本地持久化，刷新后仍然可见。
+            图片会自动压缩为 320px 小图后本地持久化，最多 9 张，刷新后仍然可见。
           </div>
 
           <PrimaryButton className="w-full" onClick={submitPost} icon={<Send size={14} />}>
